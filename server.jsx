@@ -4010,6 +4010,7 @@ const getApiDataPaging = (req) => {
  * Until it is there, days off are left off.
  */
 const loadDaysOff = () => import("./results/daysOff.mjs");
+const loadTimeformOR = () => import("./results/timeformOR.mjs");
 const loadIndexes = () => import("./results/indexes.mjs");
 const loadOffspring = () => import("./results/offspring.mjs");
 
@@ -4306,6 +4307,10 @@ const runApiDataTable2Query = ({
     }
 
     if (withDaysOff) await attachDaysOff(rows).catch((e) => console.warn("[days off] not added:", e.message));
+    // The official rating each run carried (results/timeformOR.mjs).
+    await loadTimeformOR()
+      .then(({ attachTimeformOR }) => attachTimeformOR(rows, { runQuery }))
+      .catch((e) => console.warn("[timeform OR] not added:", e.message));
 
     return res.status(200).json({
       data: rows,
