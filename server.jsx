@@ -109,8 +109,9 @@ db.query(
   (err) => {
     if (err) return console.error("profile_access table check failed:", err.message);
     // 24 November 2026: "Eleanor Niel is often working in Stuart Boman's profile."
+    // 30 November 2026: "We want the ability for Katie Richards to work in Richard Browns' profile."
     db.query(
-      "INSERT IGNORE INTO profile_access (owner_user_id, delegate_user_id) VALUES ('StuartBoman', 'eleanorniel')",
+      "INSERT IGNORE INTO profile_access (owner_user_id, delegate_user_id) VALUES ('StuartBoman', 'eleanorniel'), ('richardbrown1', 'KatieRichards')",
       (e) => { if (e) console.error("profile_access grant failed:", e.message); }
     );
   }
@@ -6630,7 +6631,9 @@ app.put("/api/mare-notes/:userId", express.json({ limit: "256kb" }), async (req,
     } catch (err) {
       return res.status(400).json({ error: err.message });
     }
-    res.json({ ok: true, note: await saveNote(runQuery, String(req.params.userId), save) });
+    // who saved it: the person signed in, which differs from the profile while working in someone else's
+    const by = String(req.get("X-Acting-User") || req.params.userId).slice(0, 64);
+    res.json({ ok: true, note: await saveNote(runQuery, String(req.params.userId), { ...save, by }) });
   } catch (err) {
     console.error("mare notes write failed:", err.message);
     res.status(500).json({ error: "database error" });
