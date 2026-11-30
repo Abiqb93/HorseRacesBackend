@@ -7275,6 +7275,48 @@ app.get("/api/mares/:userId/:id/photo", async (req, res) => {
   }
 });
 
+// Her pictures beside the main one (breeding/profiles.mjs), for the full-screen viewer.
+app.get("/api/mares/:userId/:id/gallery", async (req, res) => {
+  try {
+    res.set("Cache-Control", "no-store");
+    return res.json({ photos: await (await profiles()).gallery({ userId: req.params.userId, mareId: req.params.id }) });
+  } catch (err) {
+    console.error("mare gallery:", err.message);
+    return res.status(500).json({ error: err.message });
+  }
+});
+app.get("/api/mares/:userId/:id/gallery/:photoId", async (req, res) => {
+  try {
+    const p = await (await profiles()).galleryPhoto({ userId: req.params.userId, mareId: req.params.id, photoId: req.params.photoId });
+    if (!p) return res.status(404).json({ error: "no such picture of her" });
+    res.set("Content-Type", p.type);
+    res.set("Cache-Control", "private, max-age=86400");
+    return res.send(p.body);
+  } catch (err) {
+    console.error("mare gallery photo:", err.message);
+    return res.status(500).json({ error: err.message });
+  }
+});
+app.post("/api/mares/:userId/:id/gallery", express.json({ limit: "6mb" }), async (req, res) => {
+  try {
+    const by = String(req.get("X-Acting-User") || req.params.userId);
+    const out = await (await profiles()).addGalleryPhoto({ userId: req.params.userId, mareId: req.params.id, data: req.body?.data, by });
+    return out.error ? res.status(out.status).json({ error: out.error }) : res.json(out.body);
+  } catch (err) {
+    console.error("mare gallery add:", err.message);
+    return res.status(500).json({ error: err.message });
+  }
+});
+app.delete("/api/mares/:userId/:id/gallery/:photoId", async (req, res) => {
+  try {
+    const out = await (await profiles()).deleteGalleryPhoto({ userId: req.params.userId, mareId: req.params.id, photoId: req.params.photoId });
+    return res.json(out.body);
+  } catch (err) {
+    console.error("mare gallery delete:", err.message);
+    return res.status(500).json({ error: err.message });
+  }
+});
+
 app.put("/api/mares/:userId/:id/photo", express.json({ limit: "6mb" }), async (req, res) => {
   try {
     const out = await (await profiles()).saveMarePhoto({ userId: req.params.userId, mareId: req.params.id, data: req.body?.data });
@@ -18772,6 +18814,34 @@ app.post("/api/arion/warm", async (req, res) => {
     if (!["unconfigured"].includes(err.code)) console.error("[arion] warm-up failed:", err.message);
   });
   return res.status(202).json({ warming: true });
+});
+
+// A mare's Research Document and Tatts-style page from Arion's own list (breeding/mareDocs.mjs). ?walk=1 reads the
+// list from Arion when none is held, which can take a minute.
+let mareDocsApi = null;
+const mareDocs = async () => {
+  if (!mareDocsApi) {
+    const { createMareDocs } = await import("./breeding/mareDocs.mjs");
+    mareDocsApi = createMareDocs({ runQuery, loadArion: arion });
+  }
+  return mareDocsApi;
+};
+app.get("/api/arion/mare-docs", async (req, res) => {
+  try {
+    res.set("Cache-Control", "no-store");
+    return res.json(await (await mareDocs()).list(String(req.query.name ?? ""), { walk: /^(1|true)$/.test(String(req.query.walk ?? "")) }));
+  } catch (err) {
+    return arionFail(res, err);
+  }
+});
+app.post("/api/arion/mare-docs/open", express.json(), async (req, res) => {
+  try {
+    const b = req.body ?? {};
+    return res.json({ doc: await (await mareDocs()).open(String(b.name ?? ""), { token: b.token, kind: b.kind, label: b.label ?? null }) });
+  } catch (err) {
+    if (err.status === 400) return res.status(400).json({ error: err.message });
+    return arionFail(res, err);
+  }
 });
 
 app.post("/api/arion/my-reports/open", async (req, res) => {
