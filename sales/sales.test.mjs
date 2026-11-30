@@ -464,3 +464,8 @@ test("a horse the new reading files under another key loses its old row; nothing
     ],
   );
 });
+
+test("a mare's record carries the bid a lot was bought back at", () => {
+  const rec = damRecord([{ dam_key: "ALUTIQ", sale_type: "breeding", year: 2025, sale_name: "Tattersalls December Mares", lot: "1679", status: "rna", price: null, bid: 150000, currency: "GNS", region: "EU" }], "ALUTIQ");
+  assert.equal(rec.lots[0].bid, 150000);
+});
