@@ -44,6 +44,26 @@ export const MARE_PHOTOS = `CREATE TABLE IF NOT EXISTS mare_photos (
   KEY user_id (user_id)
 )`;
 
+/**
+ * More pictures of her, beside the main one in mare_photos (30 November 2026:
+ * "Click on picture to make it full screen and be able to add and cycle
+ * through multiple images"). The main picture stays where it is, so every
+ * page and report that shows her picture is unchanged.
+ */
+export const MARE_GALLERY = `CREATE TABLE IF NOT EXISTS mare_gallery (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  mare_id INT NOT NULL,
+  user_id VARCHAR(64) NOT NULL,
+  type VARCHAR(40) NOT NULL,
+  bytes INT NOT NULL,
+  content MEDIUMBLOB NOT NULL,
+  added_at DATETIME NOT NULL,
+  added_by VARCHAR(64) NULL,
+  KEY user_mare (user_id, mare_id)
+)`;
+/** Pictures of one mare, the main one included. */
+export const MAX_GALLERY = 24;
+
 /** A description longer than this is a mistake (a pasted document), not a description. */
 export const MAX_PHYSICAL = 4000;
 /** The page shrinks a picture to 1,200 pixels before sending it; this is the ceiling after that. */
@@ -112,7 +132,7 @@ export function createProfiles({ runQuery }) {
   const ensure = () => {
     ready =
       ready ??
-      Promise.all([runQuery(STALLION_PROFILES), runQuery(MARE_PHOTOS)])
+      Promise.all([runQuery(STALLION_PROFILES), runQuery(MARE_PHOTOS), runQuery(MARE_GALLERY)])
         // the height column on a table made before it; there already is fine (1060)
         .then(() => runQuery(STALLION_HEIGHT_COLUMN).catch(already))
         .then(() => Promise.all(STALLION_APPRAISAL_COLUMNS.map((sql) => runQuery(sql).catch(already))))
@@ -240,5 +260,61 @@ export function createProfiles({ runQuery }) {
     return new Map(rows.map((r) => [Number(r.mare_id), r.updated_at ? new Date(r.updated_at).toISOString() : null]));
   }
 
-  return { stallionProfiles, saveStallion, saveMarePhoto, marePhoto, deleteMarePhoto, photoTimes };
+  const iso = (d) => (d ? new Date(d).toISOString() : null);
+
+  /** Her pictures: the main one first ("main"), then the rest in the order added. */
+  async function gallery({ userId, mareId }) {
+    await ensure();
+    const main = await runQuery("SELECT updated_at FROM mare_photos WHERE mare_id = ? AND user_id = ? LIMIT 1", [Number(mareId), String(userId)]);
+    const rest = await runQuery("SELECT id, added_at, added_by FROM mare_gallery WHERE mare_id = ? AND user_id = ? ORDER BY id", [Number(mareId), String(userId)]);
+    return [
+      ...(main?.[0] ? [{ id: "main", at: iso(main[0].updated_at), by: null }] : []),
+      ...rest.map((r) => ({ id: String(r.id), at: iso(r.added_at), by: r.added_by ?? null })),
+    ];
+  }
+
+  async function galleryPhoto({ userId, mareId, photoId }) {
+    if (String(photoId) === "main") return marePhoto({ userId, mareId });
+    await ensure();
+    const rows = await runQuery("SELECT type, content, added_at FROM mare_gallery WHERE id = ? AND mare_id = ? AND user_id = ? LIMIT 1", [Number(photoId), Number(mareId), String(userId)]);
+    const r = rows?.[0];
+    return r ? { type: r.type, body: r.content, at: r.added_at } : null;
+  }
+
+  /** Add a picture: the main one where she has none, else one more. */
+  async function addGalleryPhoto({ userId, mareId, data = null, bytes = null, by = null }) {
+    const have = await gallery({ userId, mareId });
+    if (!have.some((p) => p.id === "main")) {
+      const out = await saveMarePhoto({ userId, mareId, data, bytes });
+      return out.error ? out : { status: 200, body: { photos: await gallery({ userId, mareId }) } };
+    }
+    if (have.length >= MAX_GALLERY) return { status: 400, error: `${MAX_GALLERY} pictures of her at most` };
+    const photo = bytes ? { type: String(bytes.type).toLowerCase().split(";")[0], body: bytes.body } : readPhoto(data);
+    if (photo.error) return { status: 400, error: photo.error };
+    if (!(await mareOf(userId, mareId))) return { status: 404, error: "no such mare on your list" };
+    await runQuery("INSERT INTO mare_gallery (mare_id, user_id, type, bytes, content, added_at, added_by) VALUES (?, ?, ?, ?, ?, ?, ?)", [
+      Number(mareId), String(userId), photo.type, photo.body.length, photo.body, new Date(), by ? String(by).slice(0, 64) : null,
+    ]);
+    return { status: 200, body: { photos: await gallery({ userId, mareId }) } };
+  }
+
+  /** Take a picture off; taking the main one off makes the next one main. */
+  async function deleteGalleryPhoto({ userId, mareId, photoId }) {
+    await ensure();
+    if (String(photoId) !== "main") {
+      await runQuery("DELETE FROM mare_gallery WHERE id = ? AND mare_id = ? AND user_id = ?", [Number(photoId), Number(mareId), String(userId)]);
+      return { status: 200, body: { photos: await gallery({ userId, mareId }) } };
+    }
+    const next = await runQuery("SELECT id, type, bytes, content FROM mare_gallery WHERE mare_id = ? AND user_id = ? ORDER BY id LIMIT 1", [Number(mareId), String(userId)]);
+    if (next?.[0]) {
+      const n = next[0];
+      await runQuery("UPDATE mare_photos SET type = ?, bytes = ?, content = ?, updated_at = ? WHERE mare_id = ? AND user_id = ?", [n.type, n.bytes, n.content, new Date(), Number(mareId), String(userId)]);
+      await runQuery("DELETE FROM mare_gallery WHERE id = ?", [n.id]);
+    } else {
+      await deleteMarePhoto({ userId, mareId });
+    }
+    return { status: 200, body: { photos: await gallery({ userId, mareId }) } };
+  }
+
+  return { stallionProfiles, saveStallion, saveMarePhoto, marePhoto, deleteMarePhoto, photoTimes, gallery, galleryPhoto, addGalleryPhoto, deleteGalleryPhoto };
 }

@@ -7,7 +7,34 @@ import { MAX_PHYSICAL, createProfiles, readHeight, readPhoto, readPhysical, stal
 function fakeDb({ mares = [{ id: 104, user_id: "richardbrown1" }] } = {}) {
   const stallions = new Map();
   const photos = new Map();
+  const gallery = [];
+  let nextId = 1;
   const runQuery = async (sql, args = []) => {
+    if (/^SELECT updated_at FROM mare_photos/.test(sql)) return [...photos.values()].filter((p) => p.mare_id === args[0] && p.user_id === args[1]);
+    if (/^SELECT id, added_at, added_by FROM mare_gallery/.test(sql)) return gallery.filter((g) => g.mare_id === args[0] && g.user_id === args[1]);
+    if (/^SELECT type, content, added_at FROM mare_gallery/.test(sql)) return gallery.filter((g) => g.id === args[0] && g.mare_id === args[1] && g.user_id === args[2]);
+    if (/^SELECT id, type, bytes, content FROM mare_gallery/.test(sql)) return gallery.filter((g) => g.mare_id === args[0] && g.user_id === args[1]).slice(0, 1);
+    if (/^INSERT INTO mare_gallery/.test(sql)) {
+      const [mare_id, user_id, type, bytes, content, added_at, added_by] = args;
+      gallery.push({ id: nextId++, mare_id, user_id, type, bytes, content, added_at, added_by });
+      return {};
+    }
+    if (/^DELETE FROM mare_gallery WHERE id = \? AND/.test(sql)) {
+      const i = gallery.findIndex((g) => g.id === args[0] && g.mare_id === args[1] && g.user_id === args[2]);
+      if (i >= 0) gallery.splice(i, 1);
+      return {};
+    }
+    if (/^DELETE FROM mare_gallery WHERE id = \?$/.test(sql)) {
+      const i = gallery.findIndex((g) => g.id === args[0]);
+      if (i >= 0) gallery.splice(i, 1);
+      return {};
+    }
+    if (/^UPDATE mare_photos SET/.test(sql)) {
+      const [type, bytes, content, updated_at, mare_id, user_id] = args;
+      const p = photos.get(mare_id);
+      if (p && p.user_id === user_id) Object.assign(p, { type, bytes, content, updated_at });
+      return {};
+    }
     if (/^CREATE TABLE/.test(sql)) return {};
     if (/^ALTER TABLE stallion_profiles (ADD|MODIFY) COLUMN/.test(sql)) return {};
     if (/^SELECT stallion_id[\s\S]*WHERE stallion_id = \?/.test(sql)) return [stallions.get(args[0])].filter(Boolean);
@@ -48,7 +75,7 @@ function fakeDb({ mares = [{ id: 104, user_id: "richardbrown1" }] } = {}) {
     if (/^SELECT mare_id, updated_at/.test(sql)) return [...photos.values()].filter((p) => p.user_id === args[0]);
     throw new Error(`unexpected query: ${sql.slice(0, 60)}`);
   };
-  return { runQuery, stallions, photos };
+  return { runQuery, stallions, photos, gallery };
 }
 
 const JPEG = `data:image/jpeg;base64,${Buffer.from("not really a jpeg").toString("base64")}`;
@@ -182,4 +209,28 @@ test("an appraisal: who saw him and when ride with the description, and go when 
   assert.equal(all["428161"].appraised, null);
   assert.equal(all["428161"].height, 63.5);
   assert.equal((await p.saveStallion({ id: "428161", appraiser: "x".repeat(65), userId: "u" })).status, 400);
+});
+
+const jpeg = (t) => `data:image/jpeg;base64,${Buffer.from(t).toString("base64")}`;
+
+test("her pictures: the first is the main one, more follow, and taking the main one off promotes the next", async () => {
+  const db = fakeDb();
+  const p = createProfiles(db);
+  const u = { userId: "richardbrown1", mareId: 104 };
+  assert.deepEqual(await p.gallery(u), []);
+  await p.addGalleryPhoto({ ...u, data: jpeg("one") });
+  const two = await p.addGalleryPhoto({ ...u, data: jpeg("two"), by: "KatieRichards" });
+  await p.addGalleryPhoto({ ...u, data: jpeg("three") });
+  const list = two.body.photos;
+  assert.deepEqual(list.map((x) => [x.id, x.by]), [["main", null], ["1", "KatieRichards"]]);
+  assert.equal((await p.galleryPhoto({ ...u, photoId: "main" })).body.toString(), "one");
+  assert.equal((await p.galleryPhoto({ ...u, photoId: "1" })).body.toString(), "two");
+  assert.equal(await p.galleryPhoto({ userId: "TomWilson", mareId: 104, photoId: "1" }), null, "another user's mare is not read");
+  const after = await p.deleteGalleryPhoto({ ...u, photoId: "main" });
+  assert.deepEqual(after.body.photos.map((x) => x.id), ["main", "2"]);
+  assert.equal((await p.galleryPhoto({ ...u, photoId: "main" })).body.toString(), "two", "the next picture became the main one");
+  await p.deleteGalleryPhoto({ ...u, photoId: "2" });
+  await p.deleteGalleryPhoto({ ...u, photoId: "main" });
+  assert.deepEqual(await p.gallery(u), []);
+  assert.equal((await p.addGalleryPhoto({ userId: "TomWilson", mareId: 104, data: jpeg("x") })).status, 404, "not his mare");
 });

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mareKey, seasonOf, readSave, saveNote, listNotes, MAX_NOTE } from "./mareNotes.mjs";
+import { mareKey, seasonOf, readSave, saveNote, listNotes, notesOwner, MAX_NOTE } from "./mareNotes.mjs";
 
 test("a mare's key is her name without its country, and her foaling year", () => {
   assert.equal(mareKey("Angel Vision (IRE)", 2012), "angel vision|2012");
@@ -24,15 +24,21 @@ test("a save is refused without a mare, a season, or over the length", () => {
   });
 });
 
+test("the matings team share one owner; anyone else keeps their own", () => {
+  for (const u of ["TomWilson", "richardbrown1", "KatieRichards", "TomBiggs", "katierichards"]) assert.equal(notesOwner(u), "team:matings", u);
+  assert.equal(notesOwner("StuartBoman"), "StuartBoman");
+});
+
 /** A fake database holding the two tables in memory. */
 function fakeDb() {
   const notes = new Map(); const history = [];
+  const k = (...p) => p.join("|");
   const run = async (sql, p) => {
-    if (sql.startsWith("SELECT body")) { const r = notes.get(p.join("|")); return r ? [{ body: r.body }] : []; }
+    if (sql.startsWith("SELECT body, updated_by")) { const r = notes.get(k(...p)); return r ? [{ body: r.body, updated_by: r.updated_by }] : []; }
     if (sql.startsWith("INSERT INTO mare_mating_note_history")) { history.push(p); return {}; }
-    if (sql.startsWith("INSERT INTO mare_mating_notes")) { notes.set([p[0], p[1], p[3]].join("|"), { season: p[3], body: p[4], updated_at: "2026-11-27T12:00:00Z" }); return {}; }
-    if (sql.includes("AND season = ?")) { const r = notes.get(p.join("|")); return r ? [r] : []; }
-    if (sql.startsWith("SELECT season")) return [...notes.entries()].filter(([k]) => k.startsWith(`${p[0]}|${p[1]}|`)).map(([, v]) => v).sort((a, b) => b.season - a.season);
+    if (sql.startsWith("INSERT INTO mare_mating_notes")) { notes.set(k(p[0], p[1], p[3]), { season: p[3], body: p[4], updated_by: p[5], updated_at: "2026-11-30T12:00:00Z" }); return {}; }
+    if (sql.includes("AND n.season = ?")) { const r = notes.get(k(...p)); return r ? [r] : []; }
+    if (sql.startsWith("SELECT n.season")) return [...notes.entries()].filter(([key]) => key.startsWith(`${p[0]}|${p[1]}|`)).map(([, v]) => v).sort((a, b) => b.season - a.season);
     throw new Error(`unexpected ${sql}`);
   };
   return { run, history };
@@ -40,15 +46,37 @@ function fakeDb() {
 
 test("saving keeps the replaced text in the history, and lists newest season first", async () => {
   const { run, history } = fakeDb();
-  const k = { key: "integral|2010", name: "Integral", body: "" };
-  await saveNote(run, "u1", { ...k, season: 2026, body: "Went to Vandeek" });
-  await saveNote(run, "u1", { ...k, season: 2027, body: "Try Kind of Blue" });
+  const m = { key: "integral|2010", name: "Integral", body: "" };
+  await saveNote(run, "StuartBoman", { ...m, season: 2026, body: "Went to Vandeek" });
+  await saveNote(run, "StuartBoman", { ...m, season: 2027, body: "Try Kind of Blue" });
   assert.equal(history.length, 0);
-  await saveNote(run, "u1", { ...k, season: 2027, body: "Booked to Kind of Blue" });
-  await saveNote(run, "u1", { ...k, season: 2027, body: "Booked to Kind of Blue" });
+  await saveNote(run, "StuartBoman", { ...m, season: 2027, body: "Booked to Kind of Blue" });
+  await saveNote(run, "StuartBoman", { ...m, season: 2027, body: "Booked to Kind of Blue" });
   assert.equal(history.length, 1, "the same text saved twice adds no history");
   assert.equal(history[0][3], "Try Kind of Blue");
-  const list = await listNotes(run, "u1", "integral|2010");
+  const list = await listNotes(run, "StuartBoman", "integral|2010");
   assert.deepEqual(list.map((n) => [n.season, n.body]), [[2027, "Booked to Kind of Blue"], [2026, "Went to Vandeek"]]);
-  assert.deepEqual(await listNotes(run, "u2", "integral|2010"), [], "another user's notes are not shared");
+  assert.deepEqual(await listNotes(run, "eleanorniel", "integral|2010"), [], "another user's notes are not shared");
+});
+
+test("a note saved by one of the team is read by the others, with who saved it", async () => {
+  const { run } = fakeDb();
+  const m = { key: "integral|2010", name: "Integral" };
+  // Katie, working in Richard's profile, saves a note
+  const saved = await saveNote(run, "richardbrown1", { ...m, season: 2027, body: "Call Cheveley", by: "KatieRichards" });
+  assert.equal(saved.updatedBy, "KatieRichards");
+  for (const u of ["TomWilson", "TomBiggs", "richardbrown1", "KatieRichards"]) {
+    const list = await listNotes(run, u, "integral|2010");
+    assert.deepEqual(list.map((n) => [n.season, n.body, n.updatedBy]), [[2027, "Call Cheveley", "KatieRichards"]], u);
+  }
+  assert.deepEqual(await listNotes(run, "StuartBoman", "integral|2010"), []);
+});
+
+test("a note filed under her name alone shows with her year, her own note winning a season", async () => {
+  const { run } = fakeDb();
+  await saveNote(run, "TomBiggs", { key: "mohana", name: "MOHANA", season: 2027, body: "imported, no year", by: "TomBiggs" });
+  await saveNote(run, "TomBiggs", { key: "mohana", name: "MOHANA", season: 2026, body: "old, no year", by: "TomBiggs" });
+  await saveNote(run, "TomBiggs", { key: "mohana|2016", name: "Mohana", season: 2026, body: "her own", by: "TomBiggs" });
+  const list = await listNotes(run, "richardbrown1", "mohana|2016");
+  assert.deepEqual(list.map((n) => [n.season, n.body]), [[2027, "imported, no year"], [2026, "her own"]]);
 });
