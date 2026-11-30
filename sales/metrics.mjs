@@ -381,7 +381,7 @@ export function damRecord(lots, damKey, { sireMedians = new Map() } = {}) {
       // a daughter sold as breeding stock is on the record and not in the index
       const ratio = SOLD(l) && ref && KINDS.includes(l.sale_type) ? Number(l.price_gbp) / ref : null;
       if (ratio) ratios.push(ratio);
-      return { year: l.year, sale: l.sale_name, type: l.sale_type, lot: l.lot, sire: l.sire, sex: l.sex, status: l.status, price: l.price, currency: l.currency, priceGbp: l.price_gbp, vendor: l.vendor ?? null, buyer: l.buyer ?? null, foaled: l.foaling_year ?? null, sireMedianGbp: ref ? Math.round(ref) : null, ratio: round(ratio, 2) };
+      return { year: l.year, sale: l.sale_name, type: l.sale_type, lot: l.lot, sire: l.sire, sex: l.sex, status: l.status, price: l.price, bid: l.bid ?? null, currency: l.currency, priceGbp: l.price_gbp, vendor: l.vendor ?? null, buyer: l.buyer ?? null, foaled: l.foaling_year ?? null, sireMedianGbp: ref ? Math.round(ref) : null, ratio: round(ratio, 2) };
     });
   const index = ratios.length ? Math.exp(ratios.reduce((a, r) => a + Math.log(r), 0) / (ratios.length + 1)) : null;
   return { damKey, lots: items, sold: items.filter((i) => i.status === "sold").length, index: round(index, 2), basis: ratios.length };

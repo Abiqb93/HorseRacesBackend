@@ -141,6 +141,9 @@ export function slim(r) {
     status: shared(r.status),
     after_sale: r.after_sale ?? 0,
     price: num(r.price),
+    // the last bid on a lot bought back or led out unsold (30 November 2026: "she was not sold ... we could do with the
+    // price of the RNA")
+    bid: num(r.bid),
     currency: shared(r.currency ?? null),
     price_gbp: num(r.price_gbp),
   };
@@ -212,7 +215,7 @@ export function createSalesService({ runQuery, log = console, fetchImpl = fetch,
       for (let after = 0; ; ) {
         const page = await runQuery(
           `SELECT /*+ MAX_EXECUTION_TIME(240000) */ id, source, company, sale_key, sale_name, sale_tier, region, year, sale_type, lot, sire, sire_key, dam_key,
-                  sex, foaling_year, vendor, buyer, status, after_sale, price, currency, price_gbp
+                  sex, foaling_year, vendor, buyer, status, after_sale, price, bid, currency, price_gbp
              FROM ${LOTS_TABLE} WHERE id > ? ORDER BY id LIMIT ${Number(buildPage)}`,
           [after],
         );
