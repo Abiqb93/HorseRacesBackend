@@ -24,6 +24,8 @@ import { EXAMPLES } from "./examples.mjs";
 import { SESSION_HOURS, bearer, hashToken, makeLimiter, memberSet, newToken } from "./auth.mjs";
 
 const JSON_FIELDS = new Set(["tags", "prefs", "demographics"]);
+/** No sign-in needed for the CRM routes (see the session check below). */
+const OPEN_ACCESS = process.env.MILLRIDGE_OPEN !== "0";
 const TABLE = { client: "mr_clients", interaction: "mr_interactions", deal: "mr_deals", campaign: "mr_campaigns", content: "mr_content", mare: "mr_mares", task: "mr_tasks" };
 
 const sqlTime = (d) => d.toISOString().slice(0, 19).replace("T", " ");
@@ -149,6 +151,13 @@ export function createRouter({ db, bcrypt, env = process.env, now = () => new Da
   router.use(
     wrap(async (req, res, next) => {
       const token = bearer(req);
+      // Open access (the owner, 2 December 2026: "no accounts needed for now", then "Fully open"): with no token, a
+      // visitor works as the team. Their changes are stamped "team"; managing the team still needs a sign-in. Set
+      // OPEN_ACCESS to false to require sign-in again.
+      if (!token && OPEN_ACCESS) {
+        req.mr = { userId: "team", admin: true, guest: true, tokenHash: null };
+        return next();
+      }
       if (!token) return res.status(401).json({ error: "Sign in required." });
       const [s] = await q("SELECT user_id FROM mr_sessions WHERE token_hash = ? AND expires_at > ? LIMIT 1", [hashToken(token), sqlTime(now())]);
       const { members, admins } = s ? await team() : { members: new Set(), admins: new Set() };
@@ -159,13 +168,13 @@ export function createRouter({ db, bcrypt, env = process.env, now = () => new Da
   );
 
   router.post("/logout", wrap(async (req, res) => {
-    await q("DELETE FROM mr_sessions WHERE token_hash = ?", [req.mr.tokenHash]);
+    if (req.mr.tokenHash) await q("DELETE FROM mr_sessions WHERE token_hash = ?", [req.mr.tokenHash]);
     res.json({ ok: true });
   }));
 
   router.get("/me", wrap(async (req, res) => {
-    const [u] = await q("SELECT user_id, name FROM UserAccounts WHERE user_id = ? LIMIT 1", [req.mr.userId]);
-    res.json({ userId: req.mr.userId, name: u?.name ?? null, role: req.mr.admin ? "admin" : "member", enums: ENUMS });
+    const [u] = req.mr.guest ? [] : await q("SELECT user_id, name FROM UserAccounts WHERE user_id = ? LIMIT 1", [req.mr.userId]);
+    res.json({ userId: req.mr.userId, name: u?.name ?? null, role: req.mr.guest ? "open" : req.mr.admin ? "admin" : "member", open: !!req.mr.guest, enums: ENUMS });
   }));
 
   /* ----------------------------------------------------------------- team */
@@ -177,7 +186,7 @@ export function createRouter({ db, bcrypt, env = process.env, now = () => new Da
     res.json({ owner: { user_id: owner?.user_id ?? OWNER, name: owner?.name ?? null }, data: rows });
   }));
   router.put("/team/:userId", wrap(async (req, res) => {
-    if (!req.mr.admin) return res.status(403).json({ error: "Only an admin can change the team." });
+    if (!req.mr.admin || req.mr.guest) return res.status(403).json({ error: "Sign in as an admin to change the team." });
     const id = String(req.params.userId).trim();
     const role = req.body?.role === "admin" ? "admin" : "member";
     const [u] = await q("SELECT user_id FROM UserAccounts WHERE LOWER(user_id) = ? LIMIT 1", [id.toLowerCase()]);
@@ -190,7 +199,7 @@ export function createRouter({ db, bcrypt, env = process.env, now = () => new Da
     res.json({ ok: true, user_id: u.user_id, role });
   }));
   router.delete("/team/:userId", wrap(async (req, res) => {
-    if (!req.mr.admin) return res.status(403).json({ error: "Only an admin can change the team." });
+    if (!req.mr.admin || req.mr.guest) return res.status(403).json({ error: "Sign in as an admin to change the team." });
     const id = String(req.params.userId).trim().toLowerCase();
     if (id === OWNER) return res.status(400).json({ error: "The owner cannot be removed." });
     await q("DELETE FROM mr_members WHERE LOWER(user_id) = ?", [id]);
