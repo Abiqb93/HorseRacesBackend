@@ -301,7 +301,8 @@ export function createSalesService({ runQuery, log = console, fetchImpl = fetch,
     return { ...t, rows: t.rows.slice(0, limit), builtAt: ix.builtAt };
   }
 
-  async function sire(key) {
+  /** One sire's tables and every lot of his, newest first (2 December 2026: "no 300 lot cap. We need all history"); `limit` trims them. */
+  async function sire(key, { limit = Infinity } = {}) {
     const ix = await readyNow();
     const k = nameKey(key);
     const out = {};
@@ -312,9 +313,9 @@ export function createSalesService({ runQuery, log = console, fetchImpl = fetch,
     const hitRow = ix.hit.get("ALL")?.rows.find((r) => r.sireKey === k) ?? null;
     const lots = ix.lots
       .filter((l) => l.sire_key === k && KINDS.includes(l.sale_type))
-      .sort((a, b) => b.year - a.year || (b.price_gbp ?? 0) - (a.price_gbp ?? 0))
-      .slice(0, 300);
-    return { sireKey: k, tables: out, hit: hitRow, lots, builtAt: ix.builtAt };
+      .sort((a, b) => b.year - a.year || (b.price_gbp ?? 0) - (a.price_gbp ?? 0));
+    const total = lots.length;
+    return { sireKey: k, tables: out, hit: hitRow, lots: Number.isFinite(limit) ? lots.slice(0, limit) : lots, lotsTotal: total, builtAt: ix.builtAt };
   }
 
   async function dam(key) {
