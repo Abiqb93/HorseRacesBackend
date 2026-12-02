@@ -65,7 +65,9 @@ export function createRouter({ db, bcrypt, env = process.env, now = () => new Da
     return { members, admins };
   };
 
-  const ready = (async () => {
+  // Tables and examples are set up on first use. A failure (the database not up yet) is not kept: the next
+  // request tries again, so a slow database at boot never leaves the CRM down until a redeploy.
+  const setup = async () => {
     for (const t of TABLES) await q(t);
     // One example a list, put in once (the owner, 2 December 2026: "no sample data apart from 1 example per
     // line"). Each is marked is_example, shown as an example, and left out of every total.
@@ -88,12 +90,23 @@ export function createRouter({ db, bcrypt, env = process.env, now = () => new Da
       await put("mr_content", { ...ex.content, campaign_id: campaignId });
       await q("INSERT INTO mr_meta (k, v) VALUES ('examples_seeded', ?)", [t]);
     }
-  })();
-  ready.catch((e) => console.error("millridge tables check failed:", e.message));
+  };
+  let ready = null;
+  const isReady = () => {
+    if (!ready) {
+      ready = setup().catch((e) => {
+        ready = null;
+        throw e;
+      });
+    }
+    return ready;
+  };
+  isReady().catch((e) => console.error("millridge tables check failed (will retry):", e.message));
+
 
   const router = express.Router();
   router.use(express.json({ limit: "256kb" }));
-  router.use((req, res, next) => ready.then(() => next(), (e) => res.status(503).json({ error: "CRM tables unavailable", detail: e.message })));
+  router.use((req, res, next) => isReady().then(() => next(), (e) => res.status(503).json({ error: "The CRM database is not reachable. Try again in a moment.", detail: e.message })));
 
   const wrap = (fn) => (req, res, next) =>
     Promise.resolve(fn(req, res, next)).catch((e) => {
