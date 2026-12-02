@@ -21,7 +21,10 @@ const allowedOrigins = [
   'https://horses-website-deployed-production.up.railway.app', // Deployed frontend
   'https://abiqb93.github.io', // GitHub Pages
   'https://www.blandfordbloodstock.tech',
-  'http://www.blandfordbloodstock.tech'  
+  'http://www.blandfordbloodstock.tech'  ,
+  // The Mill Ridge site (millridge/router.mjs) on Netlify; MILLRIDGE_ORIGINS adds others where set.
+  'https://mill-ridge-analytics.netlify.app',
+  ...String(process.env.MILLRIDGE_ORIGINS || '').split(',').map((s) => s.trim()).filter(Boolean),
 ];
 
 const GMAIL_USER = process.env.GMAIL_USER;
@@ -256,6 +259,15 @@ db.query(
 // the write handlers parse their own body; without it req.body is undefined
 // and every create/update was rejected as "user_id and name are required".
 const jsonOrNull = (v) => (v === undefined || v === null ? null : JSON.stringify(v));
+
+// ---------------------------------------------------------------------------
+// Mill Ridge CRM (millridge/router.mjs): its own sign-in and session tokens, the mr_ tables, and the
+// team in MILLRIDGE_MEMBERS (user ids) with MILLRIDGE_ADMINS able to delete. Parses its own JSON body.
+// ---------------------------------------------------------------------------
+const millRidgeRouter = import("./millridge/router.mjs").then(({ createRouter }) => createRouter({ db, bcrypt }));
+app.use("/api/millridge", (req, res, next) =>
+  millRidgeRouter.then((router) => router(req, res, next)).catch(next)
+);
 
 app.get("/api/bloodstock_clients/:userId", (req, res) => {
   db.query(
