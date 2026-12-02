@@ -469,3 +469,17 @@ test("a mare's record carries the bid a lot was bought back at", () => {
   const rec = damRecord([{ dam_key: "ALUTIQ", sale_type: "breeding", year: 2025, sale_name: "Tattersalls December Mares", lot: "1679", status: "rna", price: null, bid: 150000, currency: "GNS", region: "EU" }], "ALUTIQ");
   assert.equal(rec.lots[0].bid, 150000);
 });
+
+test("a sire's lots: every one, all history, unless a limit is asked, with the total", async () => {
+  const { createSalesService } = await import("./service.mjs");
+  const rows = [1, 2, 3, 4, 5].map((id) => ({ id, ...lot({ source: "tattersalls", company: "Tattersalls", sale_key: "TAT-OC2", sale_type: "yearling", sire_key: "S", dam_key: `D${id}`, price_gbp: 1000 * id }) }));
+  const runQuery = async (q, params) => (/FROM sale_lots WHERE id > \?/.test(q) ? rows.filter((r) => r.id > params[0]).map((r) => ({ ...r })) : []);
+  const svc = createSalesService({ runQuery, fetchImpl: async () => ({ ok: false, status: 404, json: async () => ({}) }), log: {} });
+  await svc.build();
+  const two = await svc.sire("S", { limit: 2 });
+  assert.equal(two.lots.length, 2);
+  assert.equal(two.lotsTotal, 5);
+  assert.deepEqual(two.lots.map((l) => l.price_gbp), [5000, 4000], "the dearest first within a year");
+  assert.equal((await svc.sire("S", { limit: Infinity })).lots.length, 5);
+  assert.equal((await svc.sire("S")).lots.length, 5, "every lot by default: no cap");
+});

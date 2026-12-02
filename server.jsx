@@ -11111,7 +11111,9 @@ app.get("/api/sales/sires", async (req, res) => {
 
 app.get("/api/sales/sire/:key", async (req, res) => {
   try {
-    res.json(await (await sales()).sire(req.params.key));
+    // every lot of his, all history (2 December 2026: "no 300 lot cap. We need all history"); ?lots=N trims to the newest N
+    const lots = Number(req.query.lots) > 0 ? Number(req.query.lots) : Infinity;
+    res.json(await (await sales()).sire(req.params.key, { limit: lots }));
   } catch (err) {
     salesError(res, "sales sire", err);
   }
