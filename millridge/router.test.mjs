@@ -49,11 +49,16 @@ const call = async (method, path, { token, body } = {}) => {
 };
 const login = async (email) => (await call("POST", "/login", { body: { email, password: "right-password" } })).body;
 
-test("nothing is readable without a session", { skip }, async () => {
-  for (const p of ["/clients", "/deals", "/campaigns", "/content", "/summary", "/me"]) {
-    assert.equal((await call("GET", p)).status, 401, p);
+test("open access: no token works as the team; a bad token is still refused; the team needs a sign-in", { skip }, async () => {
+  for (const p of ["/clients", "/deals", "/campaigns", "/content", "/summary"]) {
+    assert.equal((await call("GET", p)).status, 200, p);
     assert.equal((await call("GET", p, { token: "x".repeat(43) })).status, 401, p);
   }
+  assert.equal((await call("GET", "/me")).body.role, "open");
+  const made = await call("POST", "/clients", { body: { name: "Walk-in" } });
+  assert.equal(made.body.created_by, "team");
+  assert.equal((await call("PUT", "/team/eleanortest", { body: {} })).status, 403);
+  assert.equal((await call("DELETE", `/clients/${made.body.id}`)).status, 200);
 });
 
 test("sign-in: wrong password, outsider, member", { skip }, async () => {

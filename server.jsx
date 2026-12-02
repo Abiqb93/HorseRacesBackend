@@ -216,7 +216,8 @@ app.get("/api/env-status", (req, res) => {
   res.json({ set: Object.fromEntries(names.map((n) => [n, Boolean(process.env[n])])) });
 });
 
-// Centralized list of valid tables
+// Centralized list of valid tables. Never UserAccounts (or any table of logins): every table here is served whole
+// to anyone by GET /api/:tableName and is readable by the assistant (security.test.mjs).
 const validTables = [
   'sire_profile', 'sire_profile_three', 'sire_profile_one',
   'dam_profile', 'dam_profile_three', 'dam_profile_one',
@@ -226,7 +227,7 @@ const validTables = [
   'racenets', 'api_races', 'horse_names', 'selected_horses', 'APIData_Table2', 'race_selection_log', 'mareupdates', 'dampedigree_ratings', 'Companies', 
   'sire_age_reports', 'sire_country_reports', 'sire_sex_reports', 'sire_worldwide_reports', 'sire_crop_reports', 'sire_distance_reports', 
   'sire_going_unknown', 'sire_going_firm', 'sire_going_good_firm', 'sire_going_good', 'sire_going_heavy', 'sire_going_soft', 'sire_uplift', 'ClosingEntries',
-  'RacesAndEntries', 'horseTracking', 'attheraces', 'FranceRaceRecords', 'IrelandRaceRecords', 'UserAccounts', 'reviewed_results', 'horse_tracking_shares', 'race_watchlist', 
+  'RacesAndEntries', 'horseTracking', 'attheraces', 'FranceRaceRecords', 'IrelandRaceRecords', 'reviewed_results', 'horse_tracking_shares', 'race_watchlist', 
   'sire_tracking', 'dam_tracking', 'owner_tracking', 'predicted_timeform', 'racingpost', 'notify_horses', 'pars_data', 'potential_stallion', 'StrideParsPercentilesPerTrack', 
   'StrideParsPerMeeting', 'RaceNet_Data', 'sire_uplift', 'foalSale_Dashboard', 'foalSale_Pedigree', 'foalSale_StallionStats', 'foalSale_Sales', 'foalSale_StudFeeAnalysis', 'jockey_tracking', 'report_potential_stallions',
   'sectionsparsed', 'stallion-fee', 'racingpost_results', 'tracker_entries', 'tracker_horses',
@@ -11115,6 +11116,46 @@ app.get("/api/sales/status", async (req, res) => {
     salesError(res, "sales status", err);
   }
 });
+
+// Vendors, buyers, lots and sales off the sale lots (sales/people.mjs; for Mill Ridge, 2 December 2026: "load our full
+// sales database and vendor database ... US focus"). Read-only.
+const salesPeopleArgs = (req) => {
+  const int = (v) => (Number.isInteger(Number(v)) && Number(v) > 0 ? Number(v) : null);
+  return {
+    region: salesRegion(req.query.region),
+    from: int(req.query.from),
+    to: int(req.query.to),
+    type: ["foal", "yearling", "2yo", "hit", "breeding"].includes(String(req.query.type)) ? String(req.query.type) : null,
+    sale: req.query.sale ? String(req.query.sale).slice(0, 24) : null,
+    q: req.query.q ? String(req.query.q).slice(0, 80) : null,
+    sire: req.query.sire ? String(req.query.sire).slice(0, 80) : null,
+    vendor: req.query.vendor ? String(req.query.vendor).slice(0, 191) : null,
+    buyer: req.query.buyer ? String(req.query.buyer).slice(0, 191) : null,
+    page: int(req.query.page) ?? 1,
+    limit: Math.min(int(req.query.limit) ?? 500, 5000),
+    sort: req.query.sort === "lots" ? "lots" : "gross",
+  };
+};
+for (const view of ["vendors", "buyers", "lots", "sales"]) {
+  app.get(`/api/sales/${view === "sales" ? "list" : view}`, async (req, res) => {
+    try {
+      res.json(await (await sales()).people({ view, ...salesPeopleArgs(req) }));
+    } catch (err) {
+      res.status(/being built/.test(err.message) ? 503 : 500).json({ error: err.message });
+    }
+  });
+}
+for (const view of ["vendor", "buyer"]) {
+  app.get(`/api/sales/${view}/:key`, async (req, res) => {
+    try {
+      const r = await (await sales()).people({ view, key: String(req.params.key).slice(0, 191), ...salesPeopleArgs(req) });
+      if (!r) return res.status(404).json({ error: `No ${view} of that name.` });
+      res.json(r);
+    } catch (err) {
+      res.status(/being built/.test(err.message) ? 503 : 500).json({ error: err.message });
+    }
+  });
+}
 
 app.get("/api/sales/market", async (req, res) => {
   try {

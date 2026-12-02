@@ -822,11 +822,26 @@ export function createSalesService({ runQuery, log = console, fetchImpl = fetch,
     return { accepted: true, queued: true, part: part.name };
   }
 
+  /**
+   * Vendors, buyers, lots and sales read off the index (sales/people.mjs), filtered by region, years, kind or sale.
+   * Read-only, from the lots already in memory.
+   */
+  async function people({ view, key = null, region = null, from = null, to = null, type = null, sale = null, q = null, sire = null, vendor = null, buyer = null, page = 1, limit = 500, sort = "gross" } = {}) {
+    const ix = await readyNow();
+    const P = await import("./people.mjs");
+    const lots = P.filterLots(ix.lots, { region, from, to, type, sale });
+    if (view === "vendors" || view === "buyers") return { builtAt: ix.builtAt, ...P.partyTable(lots, { role: view === "vendors" ? "vendor" : "buyer", region, q, limit, sort }) };
+    if (view === "vendor" || view === "buyer") return P.partyRecord(lots, key, { role: view, region });
+    if (view === "lots") return { builtAt: ix.builtAt, ...P.lotPage(lots, { region, q, sire, vendor, buyer, page, limit }) };
+    if (view === "sales") return { builtAt: ix.builtAt, rows: P.saleTable(lots) };
+    throw new Error(`unknown view ${view}`);
+  }
+
   /** Whether a long job is writing: the scheduled refreshes wait for the next run rather than write beside it. */
   const busy = () => Boolean(job);
 
   return {
-    ensure, build, ready, busy, market, sires, sire, dam, runners, breeding, hit, pinhook, pinhookCohortPage, pinhookSire, commercialInputs, status, figures, manifest,
+    ensure, build, ready, busy, people, market, sires, sire, dam, runners, breeding, hit, pinhook, pinhookCohortPage, pinhookSire, commercialInputs, status, figures, manifest,
     importTattersalls, runTattersalls, refreshTattersalls, importArqana, runArqana, refreshArqana, importHouse, runHouse, refreshHouse, importLots,
     acceptSeed, queueSeed,
   };
