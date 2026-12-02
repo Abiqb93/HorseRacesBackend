@@ -22,7 +22,7 @@ export const TABLES = [
     segment VARCHAR(20), stage VARCHAR(20) NOT NULL DEFAULT 'lead', owner_user VARCHAR(64), source VARCHAR(120),
     linkedin_url VARCHAR(300), instagram VARCHAR(60), website VARCHAR(300),
     tags TEXT, prefs TEXT, demographics TEXT, notes TEXT,
-    last_contact DATE,
+    last_contact DATE, is_example TINYINT NOT NULL DEFAULT 0,
     created_at DATETIME NOT NULL, created_by VARCHAR(64) NOT NULL,
     updated_at DATETIME NOT NULL, updated_by VARCHAR(64) NOT NULL,
     KEY idx_mr_cl_stage (stage), KEY idx_mr_cl_name (name)
@@ -32,22 +32,27 @@ export const TABLES = [
     client_id INT NOT NULL,
     at DATE NOT NULL, kind VARCHAR(20) NOT NULL, direction VARCHAR(8),
     summary TEXT NOT NULL, stallion_id VARCHAR(20), content_id INT, campaign_id INT,
+    is_example TINYINT NOT NULL DEFAULT 0,
     created_at DATETIME NOT NULL, created_by VARCHAR(64) NOT NULL,
     KEY idx_mr_int_client (client_id), KEY idx_mr_int_at (at)
   )`,
   `CREATE TABLE IF NOT EXISTS mr_deals (
     id INT AUTO_INCREMENT PRIMARY KEY,
-    client_id INT NOT NULL, stallion_id VARCHAR(20) NOT NULL,
+    title VARCHAR(200), type VARCHAR(20) NOT NULL DEFAULT 'season',
+    client_id INT NOT NULL, stallion_id VARCHAR(20), mare_id INT,
     mare_name VARCHAR(120), mare_ref VARCHAR(200), season SMALLINT,
-    stage VARCHAR(20) NOT NULL DEFAULT 'prospect', fee INT, notes TEXT,
+    stage VARCHAR(20) NOT NULL DEFAULT 'lead', value INT, probability TINYINT,
+    expected_close DATE, closed_at DATE, owner_user VARCHAR(64), notes TEXT,
+    is_example TINYINT NOT NULL DEFAULT 0,
     created_at DATETIME NOT NULL, created_by VARCHAR(64) NOT NULL,
     updated_at DATETIME NOT NULL, updated_by VARCHAR(64) NOT NULL,
-    KEY idx_mr_deal_client (client_id), KEY idx_mr_deal_stallion (stallion_id)
+    KEY idx_mr_deal_client (client_id), KEY idx_mr_deal_stallion (stallion_id), KEY idx_mr_deal_stage (stage)
   )`,
   `CREATE TABLE IF NOT EXISTS mr_campaigns (
     id INT AUTO_INCREMENT PRIMARY KEY,
     name VARCHAR(200) NOT NULL, channel VARCHAR(20), stallion_id VARCHAR(20),
     status VARCHAR(20) NOT NULL DEFAULT 'planned', starts DATE, ends DATE, goal VARCHAR(300), notes TEXT,
+    is_example TINYINT NOT NULL DEFAULT 0,
     created_at DATETIME NOT NULL, created_by VARCHAR(64) NOT NULL,
     updated_at DATETIME NOT NULL, updated_by VARCHAR(64) NOT NULL
   )`,
@@ -61,7 +66,31 @@ export const TABLES = [
     id INT AUTO_INCREMENT PRIMARY KEY,
     title VARCHAR(200) NOT NULL, kind VARCHAR(20), channel VARCHAR(20), url VARCHAR(500),
     stallion_id VARCHAR(20), campaign_id INT, published_at DATE, reach INT, engagement INT, notes TEXT,
+    is_example TINYINT NOT NULL DEFAULT 0,
     created_at DATETIME NOT NULL, created_by VARCHAR(64) NOT NULL,
     updated_at DATETIME NOT NULL, updated_by VARCHAR(64) NOT NULL
   )`,
+  `CREATE TABLE IF NOT EXISTS mr_mares (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    name VARCHAR(120) NOT NULL, yob SMALLINT, colour VARCHAR(20), sire VARCHAR(120), dam VARCHAR(120), damsire VARCHAR(120),
+    client_id INT, status VARCHAR(20) NOT NULL DEFAULT 'open',
+    covered_by VARCHAR(20), covered_by_name VARCHAR(120), cover_date DATE, due_date DATE,
+    location VARCHAR(80), boarding_rate INT, notes TEXT,
+    is_example TINYINT NOT NULL DEFAULT 0,
+    created_at DATETIME NOT NULL, created_by VARCHAR(64) NOT NULL,
+    updated_at DATETIME NOT NULL, updated_by VARCHAR(64) NOT NULL,
+    KEY idx_mr_mare_client (client_id), KEY idx_mr_mare_status (status)
+  )`,
+  `CREATE TABLE IF NOT EXISTS mr_tasks (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    title VARCHAR(200) NOT NULL, client_id INT, deal_id INT, due_at DATE, done TINYINT NOT NULL DEFAULT 0, done_at DATETIME,
+    owner_user VARCHAR(64), notes TEXT,
+    is_example TINYINT NOT NULL DEFAULT 0,
+    created_at DATETIME NOT NULL, created_by VARCHAR(64) NOT NULL,
+    updated_at DATETIME NOT NULL, updated_by VARCHAR(64) NOT NULL,
+    KEY idx_mr_task_due (due_at)
+  )`,
+  // One row: whether the example records have been put in. Once in, never again, so an example the
+  // team deletes stays deleted.
+  `CREATE TABLE IF NOT EXISTS mr_meta (k VARCHAR(40) PRIMARY KEY, v VARCHAR(200))`,
 ];

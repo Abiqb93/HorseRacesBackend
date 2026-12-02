@@ -24,7 +24,7 @@ before(async () => {
   const q = (sql, p = []) => new Promise((ok, no) => db.query(sql, p, (e, r) => (e ? no(e) : ok(r))));
   await q("CREATE TABLE IF NOT EXISTS UserAccounts (user_id VARCHAR(64), name VARCHAR(100), email VARCHAR(200), password_hash VARCHAR(100))");
   await q("DELETE FROM UserAccounts");
-  for (const t of ["mr_sessions", "mr_clients", "mr_interactions", "mr_deals", "mr_campaigns", "mr_campaign_clients", "mr_content"]) await q(`DROP TABLE IF EXISTS ${t}`);
+  for (const t of ["mr_sessions", "mr_clients", "mr_interactions", "mr_deals", "mr_campaigns", "mr_campaign_clients", "mr_content", "mr_mares", "mr_tasks", "mr_meta"]) await q(`DROP TABLE IF EXISTS ${t}`);
   const hash = await bcrypt.hash("right-password", 4);
   await q("INSERT INTO UserAccounts VALUES ('tomtest','Tom Test','tom@example.test',?),('eleanortest','Eleanor Test','eleanor@example.test',?),('outsider','Out Sider','out@example.test',?)", [hash, hash, hash]);
   const app = express();
@@ -87,7 +87,7 @@ test("the client lifecycle, shared by the team, stamped by who did it", { skip }
 
   const i = await call("POST", `/clients/${id}/interactions`, { token: el, body: { at: "2026-12-01", kind: "call", summary: "Asked about Oscar Performance" } });
   assert.equal(i.status, 201);
-  const d = await call("POST", "/deals", { token: el, body: { client_id: id, stallion_id: "427993", mare_name: "Flashy Lass", stage: "approached", season: 2027 } });
+  const d = await call("POST", "/deals", { token: el, body: { client_id: id, stallion_id: "427993", mare_name: "Flashy Lass", stage: "proposal", season: 2027, value: 60000 } });
   assert.equal(d.status, 201);
   assert.equal((await call("POST", "/deals", { token: el, body: { client_id: 999999, stallion_id: "427993" } })).status, 400);
 
@@ -103,6 +103,15 @@ test("the client lifecycle, shared by the team, stamped by who did it", { skip }
   assert.equal(full.deals[0].mare_name, "Flashy Lass");
   assert.equal(full.campaigns[0].status, "sent");
 
+  // won: closes today and counts in the forecast's actuals; examples never do
+  assert.equal((await call("PATCH", `/deals/${d.body.id}`, { token: el, body: { stage: "won" } })).body.closed_at.length, 10);
+  const fc = (await call("GET", "/forecast", { token: el })).body;
+  assert.equal(fc.totals.won12, 60000);
+  assert.equal(fc.totals.openDeals, 0);
+  const dash = (await call("GET", "/dashboard", { token: el })).body;
+  assert.equal(dash.pipeline.won12, 60000);
+  assert.equal(dash.clients.total, 1);
+
   const list = (await call("GET", "/clients?q=Breeder", { token: el })).body.data;
   assert.equal(list.length, 1);
   assert.equal(list[0].deals, 1);
@@ -114,7 +123,44 @@ test("the client lifecycle, shared by the team, stamped by who did it", { skip }
   assert.equal((await call("DELETE", `/clients/${id}`, { token: el })).status, 403);
   assert.equal((await call("DELETE", `/clients/${id}`, { token: tom })).status, 200);
   assert.equal((await call("GET", `/clients/${id}`, { token: tom })).status, 404);
-  assert.equal((await call("GET", "/deals", { token: tom })).body.data.length, 0);
+  assert.equal((await call("GET", "/deals", { token: tom })).body.data.filter((x) => !x.is_example).length, 0);
+});
+
+test("one example a list, marked, and out of every total", { skip }, async () => {
+  const tom = (await login("tom@example.test")).token;
+  for (const p of ["/clients", "/deals", "/campaigns", "/content", "/mares", "/tasks"]) {
+    const rows = (await call("GET", p, { token: tom })).body.data;
+    assert.equal(rows.filter((r) => r.is_example).length, 1, p);
+    assert.ok(rows.filter((r) => r.is_example).every((r) => /^Example/.test(r.name ?? r.title)), p);
+  }
+  const fc = (await call("GET", "/forecast", { token: tom })).body;
+  assert.equal(fc.totals.openDeals, 0);
+  assert.equal(fc.totals.base, 0);
+  const sum = (await call("GET", "/summary", { token: tom })).body;
+  assert.equal(sum.clients.n, 0);
+  // deleted, an example stays deleted
+  const ex = (await call("GET", "/tasks", { token: tom })).body.data.find((r) => r.is_example);
+  assert.equal((await call("DELETE", `/tasks/${ex.id}`, { token: tom })).status, 200);
+  assert.equal((await call("GET", "/tasks", { token: tom })).body.data.filter((r) => r.is_example).length, 0);
+});
+
+test("farm mares and tasks", { skip }, async () => {
+  const tom = (await login("tom@example.test")).token;
+  const c = (await call("POST", "/clients", { token: tom, body: { name: "Mare Owner" } })).body;
+  assert.equal((await call("POST", "/mares", { token: tom, body: { name: "M", status: "in_foal", cover_date: "2026-05-01", due_date: "2026-04-01" } })).status, 400);
+  const m = await call("POST", "/mares", { token: tom, body: { name: "Real Mare", client_id: c.id, status: "open", boarding_rate: 40 } });
+  assert.equal(m.status, 201);
+  const fc = (await call("GET", "/forecast", { token: tom })).body;
+  assert.equal(fc.totals.boardingDayRate, 40);
+  assert.equal((await call("PATCH", `/mares/${m.body.id}`, { token: tom, body: { status: "sold" } })).body.status, "sold");
+  assert.equal((await call("GET", "/forecast", { token: tom })).body.totals.boardingDayRate, 0);
+  const t = await call("POST", "/tasks", { token: tom, body: { title: "Ring about the scan", client_id: c.id, due_at: "2026-12-05" } });
+  assert.equal(t.status, 201);
+  const done = (await call("PATCH", `/tasks/${t.body.id}`, { token: tom, body: { done: true } })).body;
+  assert.equal(done.done, 1);
+  assert.ok(done.done_at);
+  assert.equal((await call("POST", "/deals", { token: tom, body: { client_id: c.id, type: "season" } })).status, 400);
+  assert.equal((await call("POST", "/deals", { token: tom, body: { client_id: c.id, type: "boarding", value: 14000 } })).status, 201);
 });
 
 test("logout ends the session; a removed member is shut out at once", { skip }, async () => {

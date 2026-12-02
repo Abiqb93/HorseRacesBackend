@@ -41,7 +41,7 @@ test("partial updates may not blank a required field", () => {
 test("dates, interactions, deals, campaigns", () => {
   assert.ok(validate("interaction", { at: "2026-13-40", kind: "call", summary: "x" }).errors[0].startsWith("at:"));
   assert.deepEqual(validate("interaction", { at: "2026-12-02", kind: "call", summary: "Rang about Oscar Performance" }).errors, []);
-  assert.deepEqual(validate("deal", { client_id: 1, stallion_id: "427993", stage: "offered", fee: 60000 }).errors, []);
+  assert.deepEqual(validate("deal", { client_id: 1, stallion_id: "427993", stage: "proposal", value: 60000 }).errors, []);
   assert.deepEqual(validate("campaign", { name: "Oscar 2027", starts: "2026-12-10", ends: "2026-12-01" }).errors, ["ends: before starts"]);
 });
 

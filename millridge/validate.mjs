@@ -9,7 +9,9 @@ export const ENUMS = {
   stage: ["lead", "contacted", "engaged", "proposal", "booked", "lost", "dormant"],
   kind: ["call", "email", "meeting", "visit", "sale", "social", "content", "event", "note"],
   direction: ["in", "out"],
-  dealStage: ["prospect", "approached", "offered", "booked", "covered", "declined"],
+  dealStage: ["lead", "qualified", "proposal", "negotiation", "won", "lost"],
+  dealType: ["season", "boarding", "sale", "syndicate", "foal_share"],
+  mareStatus: ["maiden", "in_foal", "foaled", "open", "barren", "sold"],
   channel: ["email", "social", "event", "print", "direct"],
   campaignStatus: ["planned", "live", "done"],
   memberStatus: ["targeted", "sent", "opened", "replied", "booked"],
@@ -121,8 +123,9 @@ export const SCHEMAS = {
     stallion_id: str(20), content_id: int(1, 2 ** 31 - 1), campaign_id: int(1, 2 ** 31 - 1),
   },
   deal: {
-    client_id: int(1, 2 ** 31 - 1), stallion_id: str(20), mare_name: str(120), mare_ref: str(200),
-    season: int(2000, 2100), stage: oneOf(ENUMS.dealStage), fee: int(0, 10_000_000), notes: str(2000),
+    title: str(200), type: oneOf(ENUMS.dealType), client_id: int(1, 2 ** 31 - 1), stallion_id: str(20), mare_id: int(1, 2 ** 31 - 1),
+    mare_name: str(120), mare_ref: str(200), season: int(2000, 2100), stage: oneOf(ENUMS.dealStage),
+    value: int(0, 100_000_000), probability: int(0, 100), expected_close: date, owner_user: str(64), notes: str(2000),
   },
   campaign: {
     name: str(200), channel: oneOf(ENUMS.channel), stallion_id: str(20), status: oneOf(ENUMS.campaignStatus),
@@ -135,10 +138,26 @@ export const SCHEMAS = {
   },
 };
 
+SCHEMAS.mare = {
+  name: str(120), yob: int(1980, 2100), colour: str(20), sire: str(120), dam: str(120), damsire: str(120),
+  client_id: int(1, 2 ** 31 - 1), status: oneOf(ENUMS.mareStatus), covered_by: str(20), covered_by_name: str(120),
+  cover_date: date, due_date: date, location: str(80), boarding_rate: int(0, 10_000), notes: str(2000),
+};
+SCHEMAS.task = {
+  title: str(200), client_id: int(1, 2 ** 31 - 1), deal_id: int(1, 2 ** 31 - 1), due_at: date,
+  done: (v) => (v === null || v === undefined ? { ok: null } : typeof v === "boolean" || v === 0 || v === 1 ? { ok: v ? 1 : 0 } : { err: "true or false" }),
+  owner_user: str(64), notes: str(2000),
+};
+
+/** A deal's chance of closing when none is entered: the stage's default. */
+export const STAGE_PROBABILITY = { lead: 10, qualified: 25, proposal: 50, negotiation: 75, won: 100, lost: 0 };
+
 export const REQUIRED = {
   client: ["name"],
   interaction: ["at", "kind", "summary"],
-  deal: ["client_id", "stallion_id"],
+  deal: ["client_id"],
+  mare: ["name"],
+  task: ["title"],
   campaign: ["name"],
   content: ["title"],
 };
@@ -164,6 +183,8 @@ export function validate(type, input, { partial = false } = {}) {
   if (type === "client" && value.prefs?.budgetMin != null && value.prefs?.budgetMax != null && value.prefs.budgetMin > value.prefs.budgetMax) {
     errors.push("prefs: budgetMin above budgetMax");
   }
+  if (type === "deal" && !partial && (value.type ?? "season") === "season" && !value.stallion_id) errors.push("stallion_id: required for a season");
+  if (type === "mare" && value.cover_date && value.due_date && value.cover_date > value.due_date) errors.push("due_date: before cover_date");
   if (type === "campaign" && value.starts && value.ends && value.starts > value.ends) errors.push("ends: before starts");
   return { value, errors };
 }
