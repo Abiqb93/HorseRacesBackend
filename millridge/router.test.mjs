@@ -1,0 +1,133 @@
+/**
+ * The Mill Ridge routes end to end against a real MySQL/MariaDB. Runs only with MILLRIDGE_TEST_DB set
+ * (a throwaway database: "host:port/name", user from MILLRIDGE_TEST_DB_USER, default root, no password);
+ * otherwise skipped, so `npm test` on a machine without one passes on the unit tests alone.
+ */
+import { test, before, after } from "node:test";
+import assert from "node:assert/strict";
+import express from "express";
+import mysql from "mysql";
+import bcrypt from "bcrypt";
+import { createRouter } from "./router.mjs";
+
+const SPEC = process.env.MILLRIDGE_TEST_DB;
+const skip = !SPEC && "MILLRIDGE_TEST_DB not set";
+
+let db, server, base;
+const env = { MILLRIDGE_MEMBERS: "tomtest,eleanortest", MILLRIDGE_ADMINS: "tomtest" };
+
+before(async () => {
+  if (skip) return;
+  const [hostPort, name] = SPEC.split("/");
+  const [host, port] = hostPort.split(":");
+  db = mysql.createPool({ host, port: Number(port) || 3306, user: process.env.MILLRIDGE_TEST_DB_USER || "root", password: "", database: name });
+  const q = (sql, p = []) => new Promise((ok, no) => db.query(sql, p, (e, r) => (e ? no(e) : ok(r))));
+  await q("CREATE TABLE IF NOT EXISTS UserAccounts (user_id VARCHAR(64), name VARCHAR(100), email VARCHAR(200), password_hash VARCHAR(100))");
+  await q("DELETE FROM UserAccounts");
+  for (const t of ["mr_sessions", "mr_clients", "mr_interactions", "mr_deals", "mr_campaigns", "mr_campaign_clients", "mr_content"]) await q(`DROP TABLE IF EXISTS ${t}`);
+  const hash = await bcrypt.hash("right-password", 4);
+  await q("INSERT INTO UserAccounts VALUES ('tomtest','Tom Test','tom@example.test',?),('eleanortest','Eleanor Test','eleanor@example.test',?),('outsider','Out Sider','out@example.test',?)", [hash, hash, hash]);
+  const app = express();
+  app.use("/api/millridge", createRouter({ db, bcrypt, env }));
+  await new Promise((ok) => (server = app.listen(0, ok)));
+  base = `http://127.0.0.1:${server.address().port}/api/millridge`;
+});
+
+after(async () => {
+  if (skip) return;
+  server?.close();
+  db?.end();
+});
+
+const call = async (method, path, { token, body } = {}) => {
+  const r = await fetch(base + path, {
+    method,
+    headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  return { status: r.status, body: await r.json().catch(() => null) };
+};
+const login = async (email) => (await call("POST", "/login", { body: { email, password: "right-password" } })).body;
+
+test("nothing is readable without a session", { skip }, async () => {
+  for (const p of ["/clients", "/deals", "/campaigns", "/content", "/summary", "/me"]) {
+    assert.equal((await call("GET", p)).status, 401, p);
+    assert.equal((await call("GET", p, { token: "x".repeat(43) })).status, 401, p);
+  }
+});
+
+test("sign-in: wrong password, outsider, member", { skip }, async () => {
+  assert.equal((await call("POST", "/login", { body: { email: "tom@example.test", password: "wrong" } })).status, 401);
+  assert.equal((await call("POST", "/login", { body: { email: "out@example.test", password: "right-password" } })).status, 403);
+  const s = await login("TOM@example.test");
+  assert.equal(s.userId, "tomtest");
+  assert.equal(s.role, "admin");
+  assert.ok(s.token.length >= 40);
+  assert.equal((await call("GET", "/me", { token: s.token })).body.userId, "tomtest");
+});
+
+test("the client lifecycle, shared by the team, stamped by who did it", { skip }, async () => {
+  const tom = (await login("tom@example.test")).token;
+  const el = (await login("eleanor@example.test")).token;
+  assert.equal((await call("POST", "/clients", { token: tom, body: { name: "" } })).status, 400);
+  const made = await call("POST", "/clients", {
+    token: tom,
+    body: { name: "Test Breeder", segment: "breeder", instagram: "@TestFarm", prefs: { stallions: ["427993"], budgetMin: 10000, budgetMax: 60000 }, demographics: { maresOwned: 8 } },
+  });
+  assert.equal(made.status, 201);
+  assert.equal(made.body.stage, "lead");
+  assert.equal(made.body.instagram, "testfarm");
+  assert.deepEqual(made.body.prefs.stallions, ["427993"]);
+  const id = made.body.id;
+
+  const ch = await call("PATCH", `/clients/${id}`, { token: el, body: { stage: "engaged" } });
+  assert.equal(ch.body.stage, "engaged");
+  assert.equal(ch.body.created_by, "tomtest");
+  assert.equal(ch.body.updated_by, "eleanortest");
+
+  const i = await call("POST", `/clients/${id}/interactions`, { token: el, body: { at: "2026-12-01", kind: "call", summary: "Asked about Oscar Performance" } });
+  assert.equal(i.status, 201);
+  const d = await call("POST", "/deals", { token: el, body: { client_id: id, stallion_id: "427993", mare_name: "Flashy Lass", stage: "approached", season: 2027 } });
+  assert.equal(d.status, 201);
+  assert.equal((await call("POST", "/deals", { token: el, body: { client_id: 999999, stallion_id: "427993" } })).status, 400);
+
+  const k = await call("POST", "/campaigns", { token: tom, body: { name: "Oscar Performance 2027", channel: "email", stallion_id: "427993" } });
+  assert.equal((await call("PUT", `/campaigns/${k.body.id}/clients/${id}`, { token: tom, body: { status: "sent" } })).status, 200);
+  assert.equal((await call("PUT", `/campaigns/${k.body.id}/clients/${id}`, { token: tom, body: { status: "won" } })).status, 400);
+  const c = await call("POST", "/content", { token: tom, body: { title: "Oscar Performance reel", kind: "video", channel: "instagram", campaign_id: k.body.id } });
+  assert.equal(c.status, 201);
+
+  const full = (await call("GET", `/clients/${id}`, { token: tom })).body;
+  assert.equal(full.last_contact, "2026-12-01");
+  assert.equal(full.interactions.length, 1);
+  assert.equal(full.deals[0].mare_name, "Flashy Lass");
+  assert.equal(full.campaigns[0].status, "sent");
+
+  const list = (await call("GET", "/clients?q=Breeder", { token: el })).body.data;
+  assert.equal(list.length, 1);
+  assert.equal(list[0].deals, 1);
+  const sum = (await call("GET", "/summary", { token: el })).body;
+  assert.equal(sum.stages.find((s) => s.stage === "engaged").n, 1);
+
+  // only an admin deletes a client; the author or an admin deletes an entry
+  assert.equal((await call("DELETE", `/interactions/${i.body.id}`, { token: tom })).status, 200);
+  assert.equal((await call("DELETE", `/clients/${id}`, { token: el })).status, 403);
+  assert.equal((await call("DELETE", `/clients/${id}`, { token: tom })).status, 200);
+  assert.equal((await call("GET", `/clients/${id}`, { token: tom })).status, 404);
+  assert.equal((await call("GET", "/deals", { token: tom })).body.data.length, 0);
+});
+
+test("logout ends the session; a removed member is shut out at once", { skip }, async () => {
+  const s = await login("eleanor@example.test");
+  assert.equal((await call("POST", "/logout", { token: s.token })).status, 200);
+  assert.equal((await call("GET", "/me", { token: s.token })).status, 401);
+  const s2 = await login("eleanor@example.test");
+  env.MILLRIDGE_MEMBERS = "tomtest";
+  assert.equal((await call("GET", "/clients", { token: s2.token })).status, 401);
+  env.MILLRIDGE_MEMBERS = "tomtest,eleanortest";
+});
+
+test("sign-in is limited after repeated failures", { skip }, async () => {
+  for (let n = 0; n < 8; n++) await call("POST", "/login", { body: { email: "eleanor@example.test", password: "nope" } });
+  assert.equal((await call("POST", "/login", { body: { email: "eleanor@example.test", password: "right-password" } })).status, 429);
+});

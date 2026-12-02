@@ -1,0 +1,349 @@
+/**
+ * /api/millridge: the Mill Ridge CRM (clients, their engagement, deals by stallion, campaigns, content).
+ *
+ *   POST /login  { email, password }           -> { token, userId, name, role, expiresAt }
+ *   POST /logout                               ends this session
+ *   GET  /me
+ *   GET  /summary                              clients by stage, deals by stallion and stage, the last 30 days
+ *   GET|POST /clients        GET|PATCH|DELETE /clients/:id     (DELETE: admins)
+ *   POST /clients/:id/interactions             DELETE /interactions/:id
+ *   GET|POST /deals          PATCH|DELETE /deals/:id
+ *   GET|POST /campaigns      GET|PATCH|DELETE /campaigns/:id   PUT|DELETE /campaigns/:id/clients/:clientId
+ *   GET|POST /content        PATCH|DELETE /content/:id
+ *
+ * Everything but /login needs a live session (auth.mjs). Records are the team's, not one user's: every
+ * member sees and edits every client, and each row says who made it and who last changed it.
+ */
+import express from "express";
+import { TABLES } from "./schema.mjs";
+import { ENUMS, SCHEMAS, validate } from "./validate.mjs";
+import { SESSION_HOURS, bearer, hashToken, makeLimiter, memberSet, newToken } from "./auth.mjs";
+
+const JSON_FIELDS = new Set(["tags", "prefs", "demographics"]);
+const TABLE = { client: "mr_clients", interaction: "mr_interactions", deal: "mr_deals", campaign: "mr_campaigns", content: "mr_content" };
+
+const sqlTime = (d) => d.toISOString().slice(0, 19).replace("T", " ");
+const asDate = (v) => (v instanceof Date ? v.toISOString().slice(0, 10) : v ?? null);
+
+function parseRow(row) {
+  if (!row) return row;
+  const out = { ...row };
+  for (const k of JSON_FIELDS) {
+    if (k in out) {
+      try {
+        out[k] = out[k] ? JSON.parse(out[k]) : k === "tags" ? [] : {};
+      } catch {
+        out[k] = k === "tags" ? [] : {};
+      }
+    }
+  }
+  for (const k of ["at", "starts", "ends", "published_at", "last_contact"]) if (k in out) out[k] = asDate(out[k]);
+  return out;
+}
+const toDb = (value) => Object.fromEntries(Object.entries(value).map(([k, v]) => [k, JSON_FIELDS.has(k) ? JSON.stringify(v) : v]));
+
+export function createRouter({ db, bcrypt, env = process.env, now = () => new Date(), limiter = makeLimiter() }) {
+  const q = (sql, params = []) =>
+    new Promise((resolve, reject) => db.query(sql, params, (err, rows) => (err ? reject(err) : resolve(rows))));
+  const members = () => memberSet(env.MILLRIDGE_MEMBERS);
+  const admins = () => memberSet(env.MILLRIDGE_ADMINS);
+
+  const ready = (async () => {
+    for (const t of TABLES) await q(t);
+  })();
+  ready.catch((e) => console.error("millridge tables check failed:", e.message));
+
+  const router = express.Router();
+  router.use(express.json({ limit: "256kb" }));
+  router.use((req, res, next) => ready.then(() => next(), (e) => res.status(503).json({ error: "CRM tables unavailable", detail: e.message })));
+
+  const wrap = (fn) => (req, res, next) =>
+    Promise.resolve(fn(req, res, next)).catch((e) => {
+      console.error("millridge:", req.method, req.path, e.message);
+      res.status(500).json({ error: "Server error" });
+    });
+
+  /* ------------------------------------------------------------- sign-in */
+
+  router.post(
+    "/login",
+    wrap(async (req, res) => {
+      const email = String(req.body?.email ?? "").trim().toLowerCase();
+      const password = String(req.body?.password ?? "");
+      // Behind Railway's proxy req.ip is the proxy; the first forwarded address is the caller's (spoofable, so the
+      // per-email limit is the one that holds).
+      const ip = String(req.get?.("x-forwarded-for")?.split(",")[0]?.trim() || req.ip || "");
+      if (!email || !password) return res.status(400).json({ error: "Email and password are required." });
+      if (limiter.blocked(`e:${email}`, `i:${ip}`)) return res.status(429).json({ error: "Too many attempts. Try again in 15 minutes." });
+      const [user] = await q("SELECT user_id, name, password_hash FROM UserAccounts WHERE LOWER(email) = ? LIMIT 1", [email]);
+      const ok = user && (await bcrypt.compare(password, user.password_hash));
+      if (!ok) {
+        limiter.fail(`e:${email}`, `i:${ip}`);
+        return res.status(401).json({ error: "Invalid credentials." });
+      }
+      if (!members().has(String(user.user_id).toLowerCase())) return res.status(403).json({ error: "This account is not on the Mill Ridge team." });
+      limiter.clear(`e:${email}`);
+      const token = newToken();
+      const t = now();
+      const expires = new Date(t.getTime() + SESSION_HOURS * 3600_000);
+      await q("DELETE FROM mr_sessions WHERE expires_at < ?", [sqlTime(t)]);
+      await q("INSERT INTO mr_sessions (token_hash, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)", [hashToken(token), user.user_id, sqlTime(t), sqlTime(expires)]);
+      res.json({ token, userId: user.user_id, name: user.name, role: admins().has(String(user.user_id).toLowerCase()) ? "admin" : "member", expiresAt: expires.toISOString() });
+    })
+  );
+
+  // Everything below needs a live session, and the user still on the team.
+  router.use(
+    wrap(async (req, res, next) => {
+      const token = bearer(req);
+      if (!token) return res.status(401).json({ error: "Sign in required." });
+      const [s] = await q("SELECT user_id FROM mr_sessions WHERE token_hash = ? AND expires_at > ? LIMIT 1", [hashToken(token), sqlTime(now())]);
+      if (!s || !members().has(String(s.user_id).toLowerCase())) return res.status(401).json({ error: "Session expired. Sign in again." });
+      req.mr = { userId: s.user_id, admin: admins().has(String(s.user_id).toLowerCase()), tokenHash: hashToken(token) };
+      next();
+    })
+  );
+
+  router.post("/logout", wrap(async (req, res) => {
+    await q("DELETE FROM mr_sessions WHERE token_hash = ?", [req.mr.tokenHash]);
+    res.json({ ok: true });
+  }));
+
+  router.get("/me", wrap(async (req, res) => {
+    const [u] = await q("SELECT user_id, name FROM UserAccounts WHERE user_id = ? LIMIT 1", [req.mr.userId]);
+    res.json({ userId: req.mr.userId, name: u?.name ?? null, role: req.mr.admin ? "admin" : "member", enums: ENUMS });
+  }));
+
+  /* ------------------------------------------------------- generic writes */
+
+  async function insert(type, req, res, extra = {}) {
+    const { value, errors } = validate(type, req.body ?? {});
+    if (errors.length) {
+      res.status(400).json({ errors });
+      return null;
+    }
+    const t = sqlTime(now());
+    const row = { ...toDb(value), ...extra, created_at: t, created_by: req.mr.userId };
+    if (type !== "interaction") Object.assign(row, { updated_at: t, updated_by: req.mr.userId });
+    const cols = Object.keys(row);
+    const r = await q(`INSERT INTO ${TABLE[type]} (${cols.join(", ")}) VALUES (${cols.map(() => "?").join(", ")})`, cols.map((c) => row[c]));
+    const [made] = await q(`SELECT * FROM ${TABLE[type]} WHERE id = ?`, [r.insertId]);
+    return parseRow(made);
+  }
+
+  async function update(type, req, res) {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id < 1) return res.status(400).json({ error: "Bad id." });
+    const { value, errors } = validate(type, req.body ?? {}, { partial: true });
+    if (errors.length) return res.status(400).json({ errors });
+    if (!Object.keys(value).length) return res.status(400).json({ error: "Nothing to change." });
+    const row = { ...toDb(value), updated_at: sqlTime(now()), updated_by: req.mr.userId };
+    const cols = Object.keys(row);
+    const r = await q(`UPDATE ${TABLE[type]} SET ${cols.map((c) => `${c} = ?`).join(", ")} WHERE id = ?`, [...cols.map((c) => row[c]), id]);
+    if (!r.affectedRows) return res.status(404).json({ error: "Not found." });
+    const [got] = await q(`SELECT * FROM ${TABLE[type]} WHERE id = ?`, [id]);
+    return res.json(parseRow(got));
+  }
+
+  const idOf = (req) => {
+    const id = Number(req.params.id);
+    return Number.isInteger(id) && id > 0 ? id : null;
+  };
+
+  /* --------------------------------------------------------------- clients */
+
+  router.get("/clients", wrap(async (req, res) => {
+    const where = [];
+    const params = [];
+    if (req.query.stage && ENUMS.stage.includes(req.query.stage)) {
+      where.push("stage = ?");
+      params.push(req.query.stage);
+    }
+    if (req.query.q) {
+      const like = `%${String(req.query.q).slice(0, 80)}%`;
+      where.push("(name LIKE ? OR company LIKE ? OR email LIKE ? OR country LIKE ?)");
+      params.push(like, like, like, like);
+    }
+    const rows = await q(
+      `SELECT c.*, (SELECT COUNT(*) FROM mr_deals d WHERE d.client_id = c.id) AS deals,
+              (SELECT COUNT(*) FROM mr_interactions i WHERE i.client_id = c.id) AS touches
+       FROM mr_clients c ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY c.updated_at DESC LIMIT 2000`,
+      params
+    );
+    res.json({ data: rows.map(parseRow) });
+  }));
+
+  router.post("/clients", wrap(async (req, res) => {
+    if (!req.body?.stage) req.body = { ...req.body, stage: "lead" };
+    const made = await insert("client", req, res);
+    if (made) res.status(201).json(made);
+  }));
+
+  router.get("/clients/:id", wrap(async (req, res) => {
+    const id = idOf(req);
+    if (!id) return res.status(400).json({ error: "Bad id." });
+    const [c] = await q("SELECT * FROM mr_clients WHERE id = ?", [id]);
+    if (!c) return res.status(404).json({ error: "Not found." });
+    const [interactions, deals, campaigns] = await Promise.all([
+      q("SELECT * FROM mr_interactions WHERE client_id = ? ORDER BY at DESC, id DESC", [id]),
+      q("SELECT * FROM mr_deals WHERE client_id = ? ORDER BY updated_at DESC", [id]),
+      q(`SELECT cc.status, cc.updated_at, k.id, k.name, k.channel, k.stallion_id, k.status AS campaign_status
+         FROM mr_campaign_clients cc JOIN mr_campaigns k ON k.id = cc.campaign_id WHERE cc.client_id = ? ORDER BY k.starts DESC`, [id]),
+    ]);
+    res.json({ ...parseRow(c), interactions: interactions.map(parseRow), deals: deals.map(parseRow), campaigns });
+  }));
+
+  router.patch("/clients/:id", wrap((req, res) => update("client", req, res)));
+
+  router.delete("/clients/:id", wrap(async (req, res) => {
+    if (!req.mr.admin) return res.status(403).json({ error: "Only an admin can delete a client." });
+    const id = idOf(req);
+    if (!id) return res.status(400).json({ error: "Bad id." });
+    const r = await q("DELETE FROM mr_clients WHERE id = ?", [id]);
+    if (!r.affectedRows) return res.status(404).json({ error: "Not found." });
+    await q("DELETE FROM mr_interactions WHERE client_id = ?", [id]);
+    await q("DELETE FROM mr_deals WHERE client_id = ?", [id]);
+    await q("DELETE FROM mr_campaign_clients WHERE client_id = ?", [id]);
+    res.json({ ok: true });
+  }));
+
+  /* ---------------------------------------------------------- engagement */
+
+  router.post("/clients/:id/interactions", wrap(async (req, res) => {
+    const id = idOf(req);
+    if (!id) return res.status(400).json({ error: "Bad id." });
+    const [c] = await q("SELECT id FROM mr_clients WHERE id = ?", [id]);
+    if (!c) return res.status(404).json({ error: "Not found." });
+    const made = await insert("interaction", req, res, { client_id: id });
+    if (!made) return;
+    await q("UPDATE mr_clients SET last_contact = (SELECT MAX(at) FROM mr_interactions WHERE client_id = ?) WHERE id = ?", [id, id]);
+    res.status(201).json(made);
+  }));
+
+  router.delete("/interactions/:id", wrap(async (req, res) => {
+    const id = idOf(req);
+    if (!id) return res.status(400).json({ error: "Bad id." });
+    const [i] = await q("SELECT client_id, created_by FROM mr_interactions WHERE id = ?", [id]);
+    if (!i) return res.status(404).json({ error: "Not found." });
+    if (!req.mr.admin && String(i.created_by).toLowerCase() !== String(req.mr.userId).toLowerCase()) {
+      return res.status(403).json({ error: "Only its author or an admin can delete an entry." });
+    }
+    await q("DELETE FROM mr_interactions WHERE id = ?", [id]);
+    await q("UPDATE mr_clients SET last_contact = (SELECT MAX(at) FROM mr_interactions WHERE client_id = ?) WHERE id = ?", [i.client_id, i.client_id]);
+    res.json({ ok: true });
+  }));
+
+  /* ---------------------------------------------------------------- deals */
+
+  router.get("/deals", wrap(async (req, res) => {
+    const params = [];
+    let where = "";
+    if (req.query.stallionId) {
+      where = "WHERE d.stallion_id = ?";
+      params.push(String(req.query.stallionId).slice(0, 20));
+    }
+    const rows = await q(`SELECT d.*, c.name AS client_name FROM mr_deals d JOIN mr_clients c ON c.id = d.client_id ${where} ORDER BY d.updated_at DESC LIMIT 2000`, params);
+    res.json({ data: rows.map(parseRow) });
+  }));
+  router.post("/deals", wrap(async (req, res) => {
+    const [c] = await q("SELECT id FROM mr_clients WHERE id = ?", [Number(req.body?.client_id) || 0]);
+    if (!c) return res.status(400).json({ errors: ["client_id: no such client"] });
+    const made = await insert("deal", req, res);
+    if (made) res.status(201).json(made);
+  }));
+  router.patch("/deals/:id", wrap((req, res) => update("deal", req, res)));
+  router.delete("/deals/:id", wrap(async (req, res) => {
+    const id = idOf(req);
+    if (!id) return res.status(400).json({ error: "Bad id." });
+    const r = await q("DELETE FROM mr_deals WHERE id = ?", [id]);
+    res.status(r.affectedRows ? 200 : 404).json(r.affectedRows ? { ok: true } : { error: "Not found." });
+  }));
+
+  /* ------------------------------------------------------------ campaigns */
+
+  router.get("/campaigns", wrap(async (req, res) => {
+    const rows = await q(`SELECT k.*,
+        (SELECT COUNT(*) FROM mr_campaign_clients cc WHERE cc.campaign_id = k.id) AS targeted,
+        (SELECT COUNT(*) FROM mr_campaign_clients cc WHERE cc.campaign_id = k.id AND cc.status = 'replied') AS replied,
+        (SELECT COUNT(*) FROM mr_campaign_clients cc WHERE cc.campaign_id = k.id AND cc.status = 'booked') AS booked
+      FROM mr_campaigns k ORDER BY COALESCE(k.starts, k.created_at) DESC LIMIT 500`);
+    res.json({ data: rows.map(parseRow) });
+  }));
+  router.post("/campaigns", wrap(async (req, res) => {
+    const made = await insert("campaign", req, res);
+    if (made) res.status(201).json(made);
+  }));
+  router.get("/campaigns/:id", wrap(async (req, res) => {
+    const id = idOf(req);
+    if (!id) return res.status(400).json({ error: "Bad id." });
+    const [k] = await q("SELECT * FROM mr_campaigns WHERE id = ?", [id]);
+    if (!k) return res.status(404).json({ error: "Not found." });
+    const clients = await q(`SELECT cc.status, cc.updated_at, cc.updated_by, c.id, c.name, c.company, c.stage
+      FROM mr_campaign_clients cc JOIN mr_clients c ON c.id = cc.client_id WHERE cc.campaign_id = ? ORDER BY c.name`, [id]);
+    const content = await q("SELECT * FROM mr_content WHERE campaign_id = ? ORDER BY published_at DESC", [id]);
+    res.json({ ...parseRow(k), clients, content: content.map(parseRow) });
+  }));
+  router.patch("/campaigns/:id", wrap((req, res) => update("campaign", req, res)));
+  router.delete("/campaigns/:id", wrap(async (req, res) => {
+    const id = idOf(req);
+    if (!id) return res.status(400).json({ error: "Bad id." });
+    const r = await q("DELETE FROM mr_campaigns WHERE id = ?", [id]);
+    if (!r.affectedRows) return res.status(404).json({ error: "Not found." });
+    await q("DELETE FROM mr_campaign_clients WHERE campaign_id = ?", [id]);
+    res.json({ ok: true });
+  }));
+  router.put("/campaigns/:id/clients/:clientId", wrap(async (req, res) => {
+    const id = idOf(req);
+    const clientId = Number(req.params.clientId);
+    const status = req.body?.status ?? "targeted";
+    if (!id || !Number.isInteger(clientId) || clientId < 1) return res.status(400).json({ error: "Bad id." });
+    if (!ENUMS.memberStatus.includes(status)) return res.status(400).json({ errors: [`status: one of ${ENUMS.memberStatus.join(", ")}`] });
+    const [[k], [c]] = await Promise.all([q("SELECT id FROM mr_campaigns WHERE id = ?", [id]), q("SELECT id FROM mr_clients WHERE id = ?", [clientId])]);
+    if (!k || !c) return res.status(404).json({ error: "Not found." });
+    await q(
+      `INSERT INTO mr_campaign_clients (campaign_id, client_id, status, updated_at, updated_by) VALUES (?, ?, ?, ?, ?)
+       ON DUPLICATE KEY UPDATE status = VALUES(status), updated_at = VALUES(updated_at), updated_by = VALUES(updated_by)`,
+      [id, clientId, status, sqlTime(now()), req.mr.userId]
+    );
+    res.json({ ok: true });
+  }));
+  router.delete("/campaigns/:id/clients/:clientId", wrap(async (req, res) => {
+    const r = await q("DELETE FROM mr_campaign_clients WHERE campaign_id = ? AND client_id = ?", [Number(req.params.id) || 0, Number(req.params.clientId) || 0]);
+    res.status(r.affectedRows ? 200 : 404).json(r.affectedRows ? { ok: true } : { error: "Not found." });
+  }));
+
+  /* -------------------------------------------------------------- content */
+
+  router.get("/content", wrap(async (req, res) => {
+    const rows = await q("SELECT * FROM mr_content ORDER BY COALESCE(published_at, created_at) DESC LIMIT 1000");
+    res.json({ data: rows.map(parseRow) });
+  }));
+  router.post("/content", wrap(async (req, res) => {
+    const made = await insert("content", req, res);
+    if (made) res.status(201).json(made);
+  }));
+  router.patch("/content/:id", wrap((req, res) => update("content", req, res)));
+  router.delete("/content/:id", wrap(async (req, res) => {
+    const id = idOf(req);
+    if (!id) return res.status(400).json({ error: "Bad id." });
+    const r = await q("DELETE FROM mr_content WHERE id = ?", [id]);
+    res.status(r.affectedRows ? 200 : 404).json(r.affectedRows ? { ok: true } : { error: "Not found." });
+  }));
+
+  /* -------------------------------------------------------------- summary */
+
+  router.get("/summary", wrap(async (req, res) => {
+    const since = sqlTime(new Date(now().getTime() - 30 * 86400_000)).slice(0, 10);
+    const [stages, deals, touches, clients] = await Promise.all([
+      q("SELECT stage, COUNT(*) AS n FROM mr_clients GROUP BY stage"),
+      q("SELECT stallion_id, stage, COUNT(*) AS n, SUM(fee) AS fees FROM mr_deals GROUP BY stallion_id, stage"),
+      q("SELECT kind, COUNT(*) AS n FROM mr_interactions WHERE at >= ? GROUP BY kind", [since]),
+      q("SELECT COUNT(*) AS n, SUM(last_contact IS NULL OR last_contact < ?) AS stale FROM mr_clients WHERE stage NOT IN ('lost', 'dormant')", [since]),
+    ]);
+    res.json({ stages, deals, touches30: touches, clients: clients[0], since });
+  }));
+
+  return router;
+}
+
+export { SCHEMAS };
