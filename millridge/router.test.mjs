@@ -154,6 +154,7 @@ test("farm mares and tasks", { skip }, async () => {
   assert.equal(fc.totals.boardingDayRate, 40);
   assert.equal((await call("PATCH", `/mares/${m.body.id}`, { token: tom, body: { status: "sold" } })).body.status, "sold");
   assert.equal((await call("GET", "/forecast", { token: tom })).body.totals.boardingDayRate, 0);
+  assert.ok((await call("GET", "/interactions?limit=5", { token: tom })).body.data.length >= 1);
   const t = await call("POST", "/tasks", { token: tom, body: { title: "Ring about the scan", client_id: c.id, due_at: "2026-12-05" } });
   assert.equal(t.status, 201);
   const done = (await call("PATCH", `/tasks/${t.body.id}`, { token: tom, body: { done: true } })).body;

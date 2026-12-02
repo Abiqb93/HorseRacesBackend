@@ -6,8 +6,10 @@
  *   GET  /me
  *   GET  /summary                              clients by stage, deals by stallion and stage, the last 30 days
  *   GET|POST /clients        GET|PATCH|DELETE /clients/:id     (DELETE: admins)
- *   POST /clients/:id/interactions             DELETE /interactions/:id
- *   GET|POST /deals          PATCH|DELETE /deals/:id
+ *   POST /clients/:id/interactions             GET /interactions   DELETE /interactions/:id
+ *   GET|POST /mares   PATCH|DELETE /mares/:id   GET|POST /tasks   PATCH|DELETE /tasks/:id
+ *   GET /forecast   GET /dashboard
+ *   GET|POST /deals          PATCH|DELETE /deals/:id   (value, chance, type, expected close)
  *   GET|POST /campaigns      GET|PATCH|DELETE /campaigns/:id   PUT|DELETE /campaigns/:id/clients/:clientId
  *   GET|POST /content        PATCH|DELETE /content/:id
  *
@@ -245,6 +247,13 @@ export function createRouter({ db, bcrypt, env = process.env, now = () => new Da
     if (!made) return;
     await q("UPDATE mr_clients SET last_contact = (SELECT MAX(at) FROM mr_interactions WHERE client_id = ?) WHERE id = ?", [id, id]);
     res.status(201).json(made);
+  }));
+
+  router.get("/interactions", wrap(async (req, res) => {
+    const limit = Math.min(Math.max(Number(req.query.limit) || 200, 1), 1000);
+    const rows = await q(`SELECT i.*, c.name AS client_name FROM mr_interactions i JOIN mr_clients c ON c.id = i.client_id
+      ORDER BY i.at DESC, i.id DESC LIMIT ?`, [limit]);
+    res.json({ data: rows.map(parseRow) });
   }));
 
   router.delete("/interactions/:id", wrap(async (req, res) => {
