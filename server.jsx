@@ -11105,6 +11105,46 @@ app.get("/api/sales/status", async (req, res) => {
   }
 });
 
+// Vendors, buyers, lots and sales off the sale lots (sales/people.mjs; for Mill Ridge, 2 December 2026: "load our full
+// sales database and vendor database ... US focus"). Read-only.
+const salesPeopleArgs = (req) => {
+  const int = (v) => (Number.isInteger(Number(v)) && Number(v) > 0 ? Number(v) : null);
+  return {
+    region: salesRegion(req.query.region),
+    from: int(req.query.from),
+    to: int(req.query.to),
+    type: ["foal", "yearling", "2yo", "hit", "breeding"].includes(String(req.query.type)) ? String(req.query.type) : null,
+    sale: req.query.sale ? String(req.query.sale).slice(0, 24) : null,
+    q: req.query.q ? String(req.query.q).slice(0, 80) : null,
+    sire: req.query.sire ? String(req.query.sire).slice(0, 80) : null,
+    vendor: req.query.vendor ? String(req.query.vendor).slice(0, 191) : null,
+    buyer: req.query.buyer ? String(req.query.buyer).slice(0, 191) : null,
+    page: int(req.query.page) ?? 1,
+    limit: Math.min(int(req.query.limit) ?? 500, 5000),
+    sort: req.query.sort === "lots" ? "lots" : "gross",
+  };
+};
+for (const view of ["vendors", "buyers", "lots", "sales"]) {
+  app.get(`/api/sales/${view === "sales" ? "list" : view}`, async (req, res) => {
+    try {
+      res.json(await (await sales()).people({ view, ...salesPeopleArgs(req) }));
+    } catch (err) {
+      res.status(/being built/.test(err.message) ? 503 : 500).json({ error: err.message });
+    }
+  });
+}
+for (const view of ["vendor", "buyer"]) {
+  app.get(`/api/sales/${view}/:key`, async (req, res) => {
+    try {
+      const r = await (await sales()).people({ view, key: String(req.params.key).slice(0, 191), ...salesPeopleArgs(req) });
+      if (!r) return res.status(404).json({ error: `No ${view} of that name.` });
+      res.json(r);
+    } catch (err) {
+      res.status(/being built/.test(err.message) ? 503 : 500).json({ error: err.message });
+    }
+  });
+}
+
 app.get("/api/sales/market", async (req, res) => {
   try {
     res.json(await (await sales()).market({ type: salesKind(req.query.type), region: salesRegion(req.query.region) }));
