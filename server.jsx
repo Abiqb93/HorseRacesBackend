@@ -25,6 +25,10 @@ const allowedOrigins = [
   // The Mill Ridge site (millridge/router.mjs) on Netlify; MILLRIDGE_ORIGINS adds others where set.
   'https://mill-ridge-analytics.netlify.app',
   ...String(process.env.MILLRIDGE_ORIGINS || '').split(',').map((s) => s.trim()).filter(Boolean),
+  // Yulong Racing Analytics (yulong/router.mjs) on Netlify, under the site name it will be deployed as;
+  // YULONG_ORIGINS adds others where set.
+  'https://yulong-racing-analytics.netlify.app',
+  ...String(process.env.YULONG_ORIGINS || '').split(',').map((s) => s.trim()).filter(Boolean),
 ];
 
 const GMAIL_USER = process.env.GMAIL_USER;
@@ -267,6 +271,13 @@ const jsonOrNull = (v) => (v === undefined || v === null ? null : JSON.stringify
 const millRidgeRouter = import("./millridge/router.mjs").then(({ createRouter }) => createRouter({ db, bcrypt }));
 app.use("/api/millridge", (req, res, next) =>
   millRidgeRouter.then((router) => router(req, res, next)).catch(next)
+);
+
+// Yulong Racing Analytics (yulong/router.mjs): the Mill Ridge sign-in on its own yl_ tables, the team
+// (owner plus yl_members), each portfolio horse's stage and its care log. Parses its own JSON body.
+const yulongRouter = import("./yulong/router.mjs").then(({ createRouter }) => createRouter({ db, bcrypt }));
+app.use("/api/yulong", (req, res, next) =>
+  yulongRouter.then((router) => router(req, res, next)).catch(next)
 );
 
 app.get("/api/bloodstock_clients/:userId", (req, res) => {
