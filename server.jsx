@@ -281,6 +281,13 @@ app.use("/api/yulong", (req, res, next) =>
   yulongRouter.then((router) => router(req, res, next)).catch(next)
 );
 
+// Australian, New Zealand and Hong Kong racing (world/router.mjs): read-only, from the world_* tables that
+// daily-horse-scraper's scrapper_pipeline/world/run_world.py fills from form.tab.com.au and hkjc.com via parse.bot.
+const worldRouter = import("./world/router.mjs").then(({ createRouter }) => createRouter({ db }));
+app.use("/api/world", (req, res, next) =>
+  worldRouter.then((router) => router(req, res, next)).catch(next)
+);
+
 app.get("/api/bloodstock_clients/:userId", (req, res) => {
   db.query(
     "SELECT * FROM bloodstock_clients WHERE user_id = ? ORDER BY name",
