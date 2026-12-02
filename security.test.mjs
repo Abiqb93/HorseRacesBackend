@@ -10,10 +10,10 @@ const names = [...list.matchAll(/'([^']+)'/g)].map((m) => m[1]);
 
 test("no table of logins is served by the general table routes", () => {
   assert.ok(names.length > 20);
-  for (const banned of ["UserAccounts", "mr_sessions", "mr_members", "profile_access"]) assert.ok(!names.includes(banned), banned);
+  for (const banned of ["UserAccounts", "mr_sessions", "mr_members", "yl_sessions", "yl_members", "profile_access"]) assert.ok(!names.includes(banned), banned);
 });
 
 test("the assistant's extra tables hold no logins", () => {
   const extra = src.match(/const AI_EXTRA_TABLES = \[([\s\S]*?)\];/)[1];
-  assert.ok(!/UserAccounts|mr_sessions/.test(extra));
+  assert.ok(!/UserAccounts|mr_sessions|yl_sessions/.test(extra));
 });
