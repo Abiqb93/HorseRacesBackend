@@ -93,4 +93,9 @@ export const TABLES = [
   // One row: whether the example records have been put in. Once in, never again, so an example the
   // team deletes stays deleted.
   `CREATE TABLE IF NOT EXISTS mr_meta (k VARCHAR(40) PRIMARY KEY, v VARCHAR(200))`,
+  // The Mill Ridge team: who may sign in, and who may manage the team and delete clients.
+  `CREATE TABLE IF NOT EXISTS mr_members (
+    user_id VARCHAR(64) PRIMARY KEY, role VARCHAR(10) NOT NULL DEFAULT 'member',
+    added_at DATETIME NOT NULL, added_by VARCHAR(64) NOT NULL
+  )`,
 ];

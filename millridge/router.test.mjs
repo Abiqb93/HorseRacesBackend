@@ -14,7 +14,7 @@ const SPEC = process.env.MILLRIDGE_TEST_DB;
 const skip = !SPEC && "MILLRIDGE_TEST_DB not set";
 
 let db, server, base;
-const env = { MILLRIDGE_MEMBERS: "tomtest,eleanortest", MILLRIDGE_ADMINS: "tomtest" };
+const env = { MILLRIDGE_OWNER: "tomtest", MILLRIDGE_MEMBERS: "eleanortest" };
 
 before(async () => {
   if (skip) return;
@@ -24,7 +24,7 @@ before(async () => {
   const q = (sql, p = []) => new Promise((ok, no) => db.query(sql, p, (e, r) => (e ? no(e) : ok(r))));
   await q("CREATE TABLE IF NOT EXISTS UserAccounts (user_id VARCHAR(64), name VARCHAR(100), email VARCHAR(200), password_hash VARCHAR(100))");
   await q("DELETE FROM UserAccounts");
-  for (const t of ["mr_sessions", "mr_clients", "mr_interactions", "mr_deals", "mr_campaigns", "mr_campaign_clients", "mr_content", "mr_mares", "mr_tasks", "mr_meta"]) await q(`DROP TABLE IF EXISTS ${t}`);
+  for (const t of ["mr_members", "mr_sessions", "mr_clients", "mr_interactions", "mr_deals", "mr_campaigns", "mr_campaign_clients", "mr_content", "mr_mares", "mr_tasks", "mr_meta"]) await q(`DROP TABLE IF EXISTS ${t}`);
   const hash = await bcrypt.hash("right-password", 4);
   await q("INSERT INTO UserAccounts VALUES ('tomtest','Tom Test','tom@example.test',?),('eleanortest','Eleanor Test','eleanor@example.test',?),('outsider','Out Sider','out@example.test',?)", [hash, hash, hash]);
   const app = express();
@@ -169,9 +169,26 @@ test("logout ends the session; a removed member is shut out at once", { skip }, 
   assert.equal((await call("POST", "/logout", { token: s.token })).status, 200);
   assert.equal((await call("GET", "/me", { token: s.token })).status, 401);
   const s2 = await login("eleanor@example.test");
-  env.MILLRIDGE_MEMBERS = "tomtest";
+  env.MILLRIDGE_MEMBERS = "";
   assert.equal((await call("GET", "/clients", { token: s2.token })).status, 401);
-  env.MILLRIDGE_MEMBERS = "tomtest,eleanortest";
+  env.MILLRIDGE_MEMBERS = "eleanortest";
+});
+
+test("the team page: the owner adds and removes members; members cannot", { skip }, async () => {
+  env.MILLRIDGE_MEMBERS = "";
+  assert.equal((await call("POST", "/login", { body: { email: "eleanortest", password: "right-password" } })).status, 403);
+  const tom = (await call("POST", "/login", { body: { login: "TomTest", password: "right-password" } })).body;
+  assert.equal(tom.role, "admin");
+  assert.equal((await call("PUT", "/team/nobody", { token: tom.token, body: {} })).status, 404);
+  assert.equal((await call("PUT", "/team/eleanortest", { token: tom.token, body: { role: "member" } })).status, 200);
+  const el = (await call("POST", "/login", { body: { email: "eleanor@example.test", password: "right-password" } })).body;
+  assert.equal(el.role, "member");
+  assert.equal((await call("PUT", "/team/outsider", { token: el.token, body: {} })).status, 403);
+  assert.equal((await call("GET", "/team", { token: el.token })).body.data.length, 1);
+  assert.equal((await call("DELETE", "/team/tomtest", { token: tom.token })).status, 400);
+  assert.equal((await call("DELETE", "/team/eleanortest", { token: tom.token })).status, 200);
+  assert.equal((await call("GET", "/me", { token: el.token })).status, 401);
+  env.MILLRIDGE_MEMBERS = "eleanortest";
 });
 
 test("sign-in is limited after repeated failures", { skip }, async () => {

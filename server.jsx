@@ -22,7 +22,8 @@ const allowedOrigins = [
   'https://abiqb93.github.io', // GitHub Pages
   'https://www.blandfordbloodstock.tech',
   'http://www.blandfordbloodstock.tech'  ,
-  // The Mill Ridge site (millridge/router.mjs): its address on Netlify, set on the Railway service.
+  // The Mill Ridge site (millridge/router.mjs) on Netlify; MILLRIDGE_ORIGINS adds others where set.
+  'https://mill-ridge-analytics.netlify.app',
   ...String(process.env.MILLRIDGE_ORIGINS || '').split(',').map((s) => s.trim()).filter(Boolean),
 ];
 

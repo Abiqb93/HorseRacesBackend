@@ -8,7 +8,7 @@
  *   GET|POST /clients        GET|PATCH|DELETE /clients/:id     (DELETE: admins)
  *   POST /clients/:id/interactions             GET /interactions   DELETE /interactions/:id
  *   GET|POST /mares   PATCH|DELETE /mares/:id   GET|POST /tasks   PATCH|DELETE /tasks/:id
- *   GET /forecast   GET /dashboard
+ *   GET /forecast   GET /dashboard   GET /team   PUT|DELETE /team/:userId (admins)
  *   GET|POST /deals          PATCH|DELETE /deals/:id   (value, chance, type, expected close)
  *   GET|POST /campaigns      GET|PATCH|DELETE /campaigns/:id   PUT|DELETE /campaigns/:id/clients/:clientId
  *   GET|POST /content        PATCH|DELETE /content/:id
@@ -49,8 +49,21 @@ const toDb = (value) => Object.fromEntries(Object.entries(value).map(([k, v]) =>
 export function createRouter({ db, bcrypt, env = process.env, now = () => new Date(), limiter = makeLimiter() }) {
   const q = (sql, params = []) =>
     new Promise((resolve, reject) => db.query(sql, params, (err, rows) => (err ? reject(err) : resolve(rows))));
-  const members = () => memberSet(env.MILLRIDGE_MEMBERS);
-  const admins = () => memberSet(env.MILLRIDGE_ADMINS);
+  // The team lives in mr_members, managed from the site's Team page. OWNER is the admin who can always sign in
+  // (the owner, 2 December 2026: "i dont want to set any backend variables"); MILLRIDGE_MEMBERS and
+  // MILLRIDGE_ADMINS still add to it where a server sets them.
+  const OWNER = String(env.MILLRIDGE_OWNER || "tomwilson41986").toLowerCase();
+  const team = async () => {
+    const rows = await q("SELECT user_id, role FROM mr_members");
+    const members = new Set([OWNER, ...memberSet(env.MILLRIDGE_MEMBERS), ...memberSet(env.MILLRIDGE_ADMINS)]);
+    const admins = new Set([OWNER, ...memberSet(env.MILLRIDGE_ADMINS)]);
+    for (const r of rows) {
+      const id = String(r.user_id).toLowerCase();
+      members.add(id);
+      if (r.role === "admin") admins.add(id);
+    }
+    return { members, admins };
+  };
 
   const ready = (async () => {
     for (const t of TABLES) await q(t);
@@ -93,27 +106,29 @@ export function createRouter({ db, bcrypt, env = process.env, now = () => new Da
   router.post(
     "/login",
     wrap(async (req, res) => {
-      const email = String(req.body?.email ?? "").trim().toLowerCase();
+      // the email or the user id of a Blandford platform account
+      const email = String(req.body?.email ?? req.body?.login ?? "").trim().toLowerCase();
       const password = String(req.body?.password ?? "");
       // Behind Railway's proxy req.ip is the proxy; the first forwarded address is the caller's (spoofable, so the
       // per-email limit is the one that holds).
       const ip = String(req.get?.("x-forwarded-for")?.split(",")[0]?.trim() || req.ip || "");
       if (!email || !password) return res.status(400).json({ error: "Email and password are required." });
       if (limiter.blocked(`e:${email}`, `i:${ip}`)) return res.status(429).json({ error: "Too many attempts. Try again in 15 minutes." });
-      const [user] = await q("SELECT user_id, name, password_hash FROM UserAccounts WHERE LOWER(email) = ? LIMIT 1", [email]);
+      const [user] = await q("SELECT user_id, name, password_hash FROM UserAccounts WHERE LOWER(email) = ? OR LOWER(user_id) = ? LIMIT 1", [email, email]);
       const ok = user && (await bcrypt.compare(password, user.password_hash));
       if (!ok) {
         limiter.fail(`e:${email}`, `i:${ip}`);
         return res.status(401).json({ error: "Invalid credentials." });
       }
-      if (!members().has(String(user.user_id).toLowerCase())) return res.status(403).json({ error: "This account is not on the Mill Ridge team." });
+      const { members, admins } = await team();
+      if (!members.has(String(user.user_id).toLowerCase())) return res.status(403).json({ error: "This account is not on the Mill Ridge team." });
       limiter.clear(`e:${email}`);
       const token = newToken();
       const t = now();
       const expires = new Date(t.getTime() + SESSION_HOURS * 3600_000);
       await q("DELETE FROM mr_sessions WHERE expires_at < ?", [sqlTime(t)]);
       await q("INSERT INTO mr_sessions (token_hash, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)", [hashToken(token), user.user_id, sqlTime(t), sqlTime(expires)]);
-      res.json({ token, userId: user.user_id, name: user.name, role: admins().has(String(user.user_id).toLowerCase()) ? "admin" : "member", expiresAt: expires.toISOString() });
+      res.json({ token, userId: user.user_id, name: user.name, role: admins.has(String(user.user_id).toLowerCase()) ? "admin" : "member", expiresAt: expires.toISOString() });
     })
   );
 
@@ -123,8 +138,9 @@ export function createRouter({ db, bcrypt, env = process.env, now = () => new Da
       const token = bearer(req);
       if (!token) return res.status(401).json({ error: "Sign in required." });
       const [s] = await q("SELECT user_id FROM mr_sessions WHERE token_hash = ? AND expires_at > ? LIMIT 1", [hashToken(token), sqlTime(now())]);
-      if (!s || !members().has(String(s.user_id).toLowerCase())) return res.status(401).json({ error: "Session expired. Sign in again." });
-      req.mr = { userId: s.user_id, admin: admins().has(String(s.user_id).toLowerCase()), tokenHash: hashToken(token) };
+      const { members, admins } = s ? await team() : { members: new Set(), admins: new Set() };
+      if (!s || !members.has(String(s.user_id).toLowerCase())) return res.status(401).json({ error: "Session expired. Sign in again." });
+      req.mr = { userId: s.user_id, admin: admins.has(String(s.user_id).toLowerCase()), tokenHash: hashToken(token) };
       next();
     })
   );
@@ -137,6 +153,36 @@ export function createRouter({ db, bcrypt, env = process.env, now = () => new Da
   router.get("/me", wrap(async (req, res) => {
     const [u] = await q("SELECT user_id, name FROM UserAccounts WHERE user_id = ? LIMIT 1", [req.mr.userId]);
     res.json({ userId: req.mr.userId, name: u?.name ?? null, role: req.mr.admin ? "admin" : "member", enums: ENUMS });
+  }));
+
+  /* ----------------------------------------------------------------- team */
+
+  router.get("/team", wrap(async (req, res) => {
+    const rows = await q(`SELECT m.user_id, m.role, m.added_at, m.added_by, u.name FROM mr_members m
+      LEFT JOIN UserAccounts u ON LOWER(u.user_id) = LOWER(m.user_id) ORDER BY m.role, m.user_id`);
+    const [owner] = await q("SELECT user_id, name FROM UserAccounts WHERE LOWER(user_id) = ? LIMIT 1", [OWNER]);
+    res.json({ owner: { user_id: owner?.user_id ?? OWNER, name: owner?.name ?? null }, data: rows });
+  }));
+  router.put("/team/:userId", wrap(async (req, res) => {
+    if (!req.mr.admin) return res.status(403).json({ error: "Only an admin can change the team." });
+    const id = String(req.params.userId).trim();
+    const role = req.body?.role === "admin" ? "admin" : "member";
+    const [u] = await q("SELECT user_id FROM UserAccounts WHERE LOWER(user_id) = ? LIMIT 1", [id.toLowerCase()]);
+    if (!u) return res.status(404).json({ error: "No Blandford platform account has that user id." });
+    await q(
+      `INSERT INTO mr_members (user_id, role, added_at, added_by) VALUES (?, ?, ?, ?)
+       ON DUPLICATE KEY UPDATE role = VALUES(role)`,
+      [u.user_id, role, sqlTime(now()), req.mr.userId]
+    );
+    res.json({ ok: true, user_id: u.user_id, role });
+  }));
+  router.delete("/team/:userId", wrap(async (req, res) => {
+    if (!req.mr.admin) return res.status(403).json({ error: "Only an admin can change the team." });
+    const id = String(req.params.userId).trim().toLowerCase();
+    if (id === OWNER) return res.status(400).json({ error: "The owner cannot be removed." });
+    await q("DELETE FROM mr_members WHERE LOWER(user_id) = ?", [id]);
+    await q("DELETE FROM mr_sessions WHERE LOWER(user_id) = ?", [id]);
+    res.json({ ok: true });
   }));
 
   /* ------------------------------------------------------- generic writes */
