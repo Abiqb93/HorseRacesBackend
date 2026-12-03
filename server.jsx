@@ -11190,6 +11190,17 @@ app.get("/api/sales/sire/:key", async (req, res) => {
   }
 });
 
+app.get("/api/sales/sire/:key/lots", async (req, res) => {
+  try {
+    // every lot of his with the horse, the dam and the sale month (the Mill Ridge sales results)
+    const region = /^(US|EU|AUS|NZ)$/.test(String(req.query.region ?? "")) ? req.query.region : null;
+    const from = /^\d{4}$/.test(String(req.query.from ?? "")) ? Number(req.query.from) : null;
+    res.json(await (await sales()).sireLots(req.params.key, { region, from }));
+  } catch (err) {
+    salesError(res, "sales sire lots", err);
+  }
+});
+
 app.get("/api/sales/dam/:key", async (req, res) => {
   try {
     res.json(await (await sales()).dam(req.params.key));

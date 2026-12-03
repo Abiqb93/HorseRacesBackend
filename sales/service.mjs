@@ -318,6 +318,34 @@ export function createSalesService({ runQuery, log = console, fetchImpl = fetch,
     return { sireKey: k, tables: out, hit: hitRow, lots: Number.isFinite(limit) ? lots.slice(0, limit) : lots, lotsTotal: total, builtAt: ix.builtAt };
   }
 
+  /**
+   * A sire's lots with the horse, the dam and the sale month, read from the lots table (the index keeps none of the
+   * three). Mill Ridge's sales results (3 December 2026: "sales results by our stallions, ordered by recency and top sale
+   * price ... match the breeder"). A lot two feeds hold is kept once, the house's own results first, as the index does.
+   */
+  async function sireLots(key, { region = null, from = null } = {}) {
+    const k = nameKey(key);
+    const where = ["sire_key = ?"];
+    const params = [k];
+    if (region) { where.push("region = ?"); params.push(region); }
+    if (from) { where.push("year >= ?"); params.push(Number(from)); }
+    const rows = await runQuery(
+      `SELECT /*+ MAX_EXECUTION_TIME(60000) */ source, company, sale_key, sale_name, region, year, sale_month, sale_type, lot, horse, sire, dam,
+              dam_key, sex, foaling_year, vendor, buyer, status, after_sale, price, bid, currency
+         FROM ${LOTS_TABLE} WHERE ${where.join(" AND ")}`,
+      params,
+    );
+    const best = new Map();
+    for (const r of rows) {
+      const id = [r.sale_key, r.year, String(r.lot ?? "").trim(), r.dam_key ?? ""].join("|");
+      const had = best.get(id);
+      if (!had || (HOUSE_SOURCES.includes(r.source) && !HOUSE_SOURCES.includes(had.source))) best.set(id, r);
+    }
+    const lots = [...best.values()].map((r) => ({ ...r, price: r.price == null ? null : Number(r.price), bid: r.bid == null ? null : Number(r.bid) }));
+    lots.sort((a, b) => String(b.sale_month ?? b.year).localeCompare(String(a.sale_month ?? a.year)) || (b.price ?? 0) - (a.price ?? 0));
+    return { sireKey: k, total: lots.length, lots };
+  }
+
   async function dam(key) {
     const ix = await readyNow();
     return damRecord(ix.lots, nameKey(key), { sireMedians: ix.sireMedians });
@@ -841,7 +869,7 @@ export function createSalesService({ runQuery, log = console, fetchImpl = fetch,
   const busy = () => Boolean(job);
 
   return {
-    ensure, build, ready, busy, people, market, sires, sire, dam, runners, breeding, hit, pinhook, pinhookCohortPage, pinhookSire, commercialInputs, status, figures, manifest,
+    ensure, build, ready, busy, people, market, sires, sire, sireLots, dam, runners, breeding, hit, pinhook, pinhookCohortPage, pinhookSire, commercialInputs, status, figures, manifest,
     importTattersalls, runTattersalls, refreshTattersalls, importArqana, runArqana, refreshArqana, importHouse, runHouse, refreshHouse, importLots,
     acceptSeed, queueSeed,
   };
