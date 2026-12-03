@@ -56,7 +56,8 @@ app.use(compression());
 app.use(cors({
   origin: (origin, callback) => {
     // Allow requests with no origin (like mobile apps or Postman) or from allowed origins
-    if (!origin || allowedOrigins.includes(origin)) {
+    // and the Mill Ridge site's Netlify deploy previews (deploy-preview-N--mill-ridge-analytics.netlify.app)
+    if (!origin || allowedOrigins.includes(origin) || /^https:\/\/[a-z0-9-]+--mill-ridge-analytics\.netlify\.app$/.test(origin)) {
       callback(null, true);
     } else {
       callback(new Error('Not allowed by CORS'));
