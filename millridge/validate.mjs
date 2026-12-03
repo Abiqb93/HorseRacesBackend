@@ -141,7 +141,7 @@ export const SCHEMAS = {
 SCHEMAS.mare = {
   name: str(120), yob: int(1980, 2100), colour: str(20), sire: str(120), dam: str(120), damsire: str(120),
   client_id: int(1, 2 ** 31 - 1), status: oneOf(ENUMS.mareStatus), covered_by: str(20), covered_by_name: str(120),
-  cover_date: date, due_date: date, location: str(80), boarding_rate: int(0, 10_000), notes: str(2000),
+  cover_date: date, due_date: date, location: str(80), boarding_rate: int(0, 10_000), notes: str(2000), pedigree_ref: str(40),
 };
 SCHEMAS.task = {
   title: str(200), client_id: int(1, 2 ** 31 - 1), deal_id: int(1, 2 ** 31 - 1), due_at: date,

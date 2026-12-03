@@ -93,9 +93,22 @@ export const TABLES = [
   // One row: whether the example records have been put in. Once in, never again, so an example the
   // team deletes stays deleted.
   `CREATE TABLE IF NOT EXISTS mr_meta (k VARCHAR(40) PRIMARY KEY, v VARCHAR(200))`,
+  // Our Breeders: each horse by our stallions held against the breeder (a client) who bred it, from the US results.
+  `CREATE TABLE IF NOT EXISTS mr_breeder_horses (
+    client_id INT NOT NULL, horse VARCHAR(120) NOT NULL, stallion VARCHAR(120), dam VARCHAR(120), yob SMALLINT, sex VARCHAR(2),
+    race_date DATE NOT NULL, track VARCHAR(60), track_name VARCHAR(80), race_number SMALLINT NOT NULL, race_type VARCHAR(160),
+    finish SMALLINT, field_size SMALLINT, speed_figure SMALLINT, source VARCHAR(60), created_at DATETIME NOT NULL,
+    PRIMARY KEY (client_id, horse, race_date, race_number), KEY idx_mr_bh_horse (horse)
+  )`,
   // The Mill Ridge team: who may sign in, and who may manage the team and delete clients.
   `CREATE TABLE IF NOT EXISTS mr_members (
     user_id VARCHAR(64) PRIMARY KEY, role VARCHAR(10) NOT NULL DEFAULT 'member',
     added_at DATETIME NOT NULL, added_by VARCHAR(64) NOT NULL
   )`,
+];
+
+/** Columns added after the first release: [table, column, definition]. Added on start when missing. */
+export const ADDED_COLUMNS = [
+  ["mr_tasks", "source_key", "VARCHAR(160) NULL UNIQUE"],
+  ["mr_mares", "pedigree_ref", "VARCHAR(40) NULL"],
 ];

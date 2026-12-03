@@ -17,7 +17,8 @@
  * member sees and edits every client, and each row says who made it and who last changed it.
  */
 import express from "express";
-import { TABLES } from "./schema.mjs";
+import { ADDED_COLUMNS, TABLES } from "./schema.mjs";
+import { OUR_BREEDERS, cleanRun, hasTag, winKey, winTitle } from "./breeders.mjs";
 import { ENUMS, SCHEMAS, STAGE_PROBABILITY, validate } from "./validate.mjs";
 import { forecast, probabilityOf } from "./forecast.mjs";
 import { EXAMPLES } from "./examples.mjs";
@@ -43,7 +44,7 @@ function parseRow(row) {
       }
     }
   }
-  for (const k of ["at", "starts", "ends", "published_at", "last_contact", "expected_close", "closed_at", "cover_date", "due_date", "due_at"]) if (k in out) out[k] = asDate(out[k]);
+  for (const k of ["at", "starts", "ends", "published_at", "last_contact", "expected_close", "closed_at", "cover_date", "due_date", "due_at", "race_date"]) if (k in out) out[k] = asDate(out[k]);
   return out;
 }
 const toDb = (value) => Object.fromEntries(Object.entries(value).map(([k, v]) => [k, JSON_FIELDS.has(k) ? JSON.stringify(v) : v]));
@@ -71,6 +72,10 @@ export function createRouter({ db, bcrypt, env = process.env, now = () => new Da
   // request tries again, so a slow database at boot never leaves the CRM down until a redeploy.
   const setup = async () => {
     for (const t of TABLES) await q(t);
+    for (const [table, col, def] of ADDED_COLUMNS) {
+      const [has] = await q("SELECT COUNT(*) AS n FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ?", [table, col]);
+      if (!has.n) await q(`ALTER TABLE ${table} ADD COLUMN ${col} ${def}`);
+    }
     // One example a list, put in once (the owner, 2 December 2026: "no sample data apart from 1 example per
     // line"). Each is marked is_example, shown as an example, and left out of every total.
     const [seeded] = await q("SELECT v FROM mr_meta WHERE k = 'examples_seeded'");
@@ -281,13 +286,14 @@ export function createRouter({ db, bcrypt, env = process.env, now = () => new Da
     if (!id) return res.status(400).json({ error: "Bad id." });
     const [c] = await q("SELECT * FROM mr_clients WHERE id = ?", [id]);
     if (!c) return res.status(404).json({ error: "Not found." });
-    const [interactions, deals, campaigns] = await Promise.all([
+    const [interactions, deals, campaigns, bred] = await Promise.all([
       q("SELECT * FROM mr_interactions WHERE client_id = ? ORDER BY at DESC, id DESC", [id]),
       q("SELECT * FROM mr_deals WHERE client_id = ? ORDER BY updated_at DESC", [id]),
       q(`SELECT cc.status, cc.updated_at, k.id, k.name, k.channel, k.stallion_id, k.status AS campaign_status
          FROM mr_campaign_clients cc JOIN mr_campaigns k ON k.id = cc.campaign_id WHERE cc.client_id = ? ORDER BY k.starts DESC`, [id]),
+      q("SELECT * FROM mr_breeder_horses WHERE client_id = ? ORDER BY race_date DESC", [id]),
     ]);
-    res.json({ ...parseRow(c), interactions: interactions.map(parseRow), deals: deals.map(parseRow), campaigns });
+    res.json({ ...parseRow(c), interactions: interactions.map(parseRow), deals: deals.map(parseRow), campaigns, bred: bred.map(parseRow) });
   }));
 
   router.patch("/clients/:id", wrap((req, res) => update("client", req, res)));
@@ -469,6 +475,83 @@ export function createRouter({ db, bcrypt, env = process.env, now = () => new Da
     if (!id) return res.status(400).json({ error: "Bad id." });
     const r = await q("DELETE FROM mr_tasks WHERE id = ?", [id]);
     res.status(r.affectedRows ? 200 : 404).json(r.affectedRows ? { ok: true } : { error: "Not found." });
+  }));
+
+  /* -------------------------------------------------------- our breeders */
+
+  // The breeder as a client on the Our Breeders list: found by name (examples aside), made if new, tagged if not yet.
+  async function breederClient(name, by) {
+    const t = sqlTime(now());
+    const [c] = await q("SELECT id, tags FROM mr_clients WHERE is_example = 0 AND LOWER(name) = LOWER(?) ORDER BY id LIMIT 1", [name]);
+    if (c) {
+      const tags = parseRow(c).tags;
+      if (!hasTag(tags)) {
+        await q("UPDATE mr_clients SET tags = ?, updated_at = ?, updated_by = ? WHERE id = ?", [JSON.stringify([...(Array.isArray(tags) ? tags : []), OUR_BREEDERS]), t, by, c.id]);
+      }
+      return { id: c.id, made: false };
+    }
+    const r = await q(
+      `INSERT INTO mr_clients (name, segment, stage, source, tags, country, created_at, created_by, updated_at, updated_by)
+       VALUES (?, 'breeder', 'lead', 'Equibase result chart', ?, 'USA', ?, ?, ?, ?)`,
+      [name, JSON.stringify([OUR_BREEDERS]), t, by, t, by]
+    );
+    return { id: r.insertId, made: true };
+  }
+  async function keepHorse(clientId, r, source) {
+    await q(
+      `INSERT IGNORE INTO mr_breeder_horses (client_id, horse, stallion, dam, yob, sex, race_date, track, track_name, race_number, race_type,
+         finish, field_size, speed_figure, source, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [clientId, r.horse, r.stallion, r.dam, r.yob, r.sex, r.race_date, r.track, r.track_name, r.race_number, r.race_type, r.finish, r.field_size, r.speed_figure, source, sqlTime(now())]
+    );
+  }
+
+  // The results job's daily call: every run by our stallions with its breeder; a winner's breeder gets one action.
+  router.post("/breeders/results", wrap(async (req, res) => {
+    const runs = (Array.isArray(req.body?.runs) ? req.body.runs : []).slice(0, 2000).map(cleanRun).filter(Boolean);
+    const out = { runs: runs.length, with_breeder: 0, breeders_made: 0, horses: 0, actions_made: 0 };
+    const t = sqlTime(now());
+    for (const r of runs) {
+      if (!r.breeder) continue;
+      out.with_breeder += 1;
+      const c = await breederClient(r.breeder, req.mr.userId);
+      out.breeders_made += c.made ? 1 : 0;
+      await keepHorse(c.id, r, "Equibase result chart");
+      out.horses += 1;
+      if (r.finish === 1) {
+        const made = await q(
+          `INSERT IGNORE INTO mr_tasks (title, client_id, due_at, notes, source_key, created_at, created_by, updated_at, updated_by)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [winTitle(r), c.id, t.slice(0, 10), [r.race_type, r.dam && `out of ${r.dam}`].filter(Boolean).join(", ") || null, winKey(r), t, req.mr.userId, t, req.mr.userId]
+        );
+        out.actions_made += made.affectedRows ? 1 : 0;
+      }
+    }
+    res.json(out);
+  }));
+
+  // An action made by hand from a result (the dashboard or the results page): the breeder, if named, joins Our Breeders.
+  router.post("/actions", wrap(async (req, res) => {
+    const b = req.body ?? {};
+    const run = cleanRun(b.run);
+    const breeder = (b.breeder ?? run?.breeder ?? "").toString().replace(/\s+/g, " ").trim().slice(0, 200) || null;
+    let clientId = Number.isInteger(b.client_id) ? b.client_id : null;
+    if (breeder && !clientId) {
+      clientId = (await breederClient(breeder, req.mr.userId)).id;
+      if (run) await keepHorse(clientId, { ...run, breeder }, "Added by hand");
+    }
+    req.body = { title: b.title, client_id: clientId ?? undefined, due_at: b.due_at, owner_user: b.owner_user, notes: b.notes };
+    const made = await insert("task", req, res);
+    if (made) res.status(201).json(made);
+  }));
+
+  router.get("/breeders", wrap(async (req, res) => {
+    const [clients, horses] = await Promise.all([
+      q("SELECT * FROM mr_clients WHERE is_example = 0 AND tags LIKE ? ORDER BY name", [`%${OUR_BREEDERS}%`]),
+      q("SELECT * FROM mr_breeder_horses ORDER BY race_date DESC, horse"),
+    ]);
+    const by = new Map();
+    for (const h of horses) by.set(h.client_id, [...(by.get(h.client_id) ?? []), parseRow(h)]);
+    res.json({ list: OUR_BREEDERS, data: clients.map(parseRow).filter((c) => hasTag(c.tags)).map((c) => ({ ...c, horses: by.get(c.id) ?? [] })) });
   }));
 
   /* ------------------------------------------------- forecast and dashboard */

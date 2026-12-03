@@ -24,7 +24,7 @@ before(async () => {
   const q = (sql, p = []) => new Promise((ok, no) => db.query(sql, p, (e, r) => (e ? no(e) : ok(r))));
   await q("CREATE TABLE IF NOT EXISTS UserAccounts (user_id VARCHAR(64), name VARCHAR(100), email VARCHAR(200), password_hash VARCHAR(100))");
   await q("DELETE FROM UserAccounts");
-  for (const t of ["mr_members", "mr_sessions", "mr_clients", "mr_interactions", "mr_deals", "mr_campaigns", "mr_campaign_clients", "mr_content", "mr_mares", "mr_tasks", "mr_meta"]) await q(`DROP TABLE IF EXISTS ${t}`);
+  for (const t of ["mr_members", "mr_sessions", "mr_clients", "mr_interactions", "mr_deals", "mr_campaigns", "mr_campaign_clients", "mr_content", "mr_mares", "mr_tasks", "mr_meta", "mr_breeder_horses"]) await q(`DROP TABLE IF EXISTS ${t}`);
   const hash = await bcrypt.hash("right-password", 4);
   await q("INSERT INTO UserAccounts VALUES ('tomtest','Tom Test','tom@example.test',?),('eleanortest','Eleanor Test','eleanor@example.test',?),('outsider','Out Sider','out@example.test',?)", [hash, hash, hash]);
   const app = express();
@@ -199,4 +199,31 @@ test("the team page: the owner adds and removes members; members cannot", { skip
 test("sign-in is limited after repeated failures", { skip }, async () => {
   for (let n = 0; n < 8; n++) await call("POST", "/login", { body: { email: "eleanor@example.test", password: "nope" } });
   assert.equal((await call("POST", "/login", { body: { email: "eleanor@example.test", password: "right-password" } })).status, 429);
+});
+
+test("Our Breeders: a winner's breeder becomes a client on the list with one action; a rerun adds nothing", { skip }, async () => {
+  const win = { horse: "Rashmi", stallion: "Oscar Performance", breeder: "Example Breeder LLC", race_date: "2026-11-29", track: "DMR",
+    track_name: "Del Mar", race_number: 7, race_type: "Matriarch S.- Grade: 1", finish: 1, field_size: 14, dam: "Ponytail" };
+  const placed = { ...win, horse: "Priya", race_number: 1, finish: 3, breeder: null };
+  const first = await call("POST", "/breeders/results", { body: { runs: [win, placed, { horse: "" }] } });
+  assert.equal(first.status, 200);
+  assert.deepEqual(first.body, { runs: 2, with_breeder: 1, breeders_made: 1, horses: 1, actions_made: 1 });
+  const again = await call("POST", "/breeders/results", { body: { runs: [win] } });
+  assert.deepEqual(again.body, { runs: 1, with_breeder: 1, breeders_made: 0, horses: 1, actions_made: 0 });
+  const list = (await call("GET", "/breeders")).body;
+  assert.equal(list.list, "Our Breeders");
+  const b = list.data.find((c) => c.name === "Example Breeder LLC");
+  assert.ok(b && b.segment === "breeder" && b.tags.includes("Our Breeders"));
+  assert.equal(b.horses.length, 1);
+  assert.equal(b.horses[0].race_date, "2026-11-29");
+  const tasks = (await call("GET", "/tasks")).body.data.filter((t) => t.client_id === b.id);
+  assert.equal(tasks.length, 1);
+  assert.match(tasks[0].title, /^Contact Example Breeder LLC: bred Rashmi \(Oscar Performance\), won Del Mar race 7 on 2026-11-29/);
+  // by hand: a new breeder for a placed horse, and an action against an existing client
+  const hand = await call("POST", "/actions", { body: { title: "Call the breeder of Priya", due_at: "2026-12-04", breeder: "Second Farm", run: placed } });
+  assert.equal(hand.status, 201);
+  const page = (await call("GET", `/clients/${hand.body.client_id}`)).body;
+  assert.equal(page.name, "Second Farm");
+  assert.equal(page.bred[0].horse, "Priya");
+  assert.equal((await call("POST", "/actions", { body: { title: "" } })).status, 400);
 });
