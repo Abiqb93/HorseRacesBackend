@@ -68,6 +68,57 @@ test("entries and a horse's runs, by name", { skip }, async () => {
   assert.deepEqual((await get("/entries?from=2026-12-02&to=2026-12-03&horses=")).body.data, []);
 });
 
+// racing.com, against RC_TEST_DB (the rc_* tables run_racingcom.py writes); skipped without it
+const RC = process.env.RC_TEST_DB;
+const skipRc = !RC && "RC_TEST_DB not set";
+let rcServer, rcBase, rcDb;
+before(async () => {
+  if (skipRc) return;
+  const [hostPort, name] = RC.split("/");
+  const [host, port] = hostPort.split(":");
+  rcDb = mysql.createPool({ host, port: Number(port) || 3306, user: process.env.WORLD_TEST_DB_USER || "root", password: "", database: name });
+  const app = express();
+  app.use("/api/world", createRouter({ db: rcDb }));
+  await new Promise((ok) => (rcServer = app.listen(0, ok)));
+  rcBase = `http://127.0.0.1:${rcServer.address().port}/api/world`;
+});
+after(() => {
+  if (skipRc) return;
+  rcServer?.close();
+  rcDb?.end();
+});
+const rcGet = async (p) => {
+  const r = await fetch(rcBase + p);
+  return { status: r.status, body: await r.json() };
+};
+
+test("racing.com: a day's race meetings, full results, speed data and both barriers", { skip: skipRc }, async () => {
+  const day = (await rcGet("/au/races?date=2026-12-01")).body;
+  assert.equal(new Set(day.data.map((r) => r.course)).size, 4); // trials and jump-outs left out
+  assert.ok(day.data.every((r) => r.result_held && r.runners.some((x) => x.pos === 1)));
+  const bendigo1 = day.data.find((r) => r.venue === "bendigo" && r.race_no === 1);
+  const winner = bendigo1.runners[0];
+  assert.equal(winner.horse, "Fullboardsupport");
+  assert.equal(winner.barrier, 5);
+  assert.equal(winner.speed.barrier_drawn, 7);
+  assert.equal(winner.speed.last_600m_s, 35.16);
+  assert.ok((await rcGet("/au/races?date=2026-12-01&trials=1")).body.data.length > day.data.length);
+  const race = (await rcGet(`/au/race/${bendigo1.race_id}`)).body;
+  assert.ok(race.runners[0].sectionals.length > 0 && race.field_sectionals.length > 0);
+  assert.equal((await rcGet("/au/race/abc")).status, 400);
+});
+
+test("racing.com: a horse by name or id, and the coverage", { skip: skipRc }, async () => {
+  const byName = (await rcGet("/au/horse?name=Fullboardsupport")).body;
+  assert.equal(byName.data[0].pos, 1);
+  const byId = (await rcGet(`/au/horse?horse_id=${byName.horse_id}`)).body;
+  assert.equal(byId.data.length, byName.data.length);
+  const c = (await rcGet("/au/coverage?from=2026-12-01&to=2026-12-01")).body;
+  assert.equal(c.days[0].meetings, 4);
+  assert.equal(c.days[0].results, c.days[0].paying);
+  assert.ok(c.raw.answers >= 31);
+});
+
 test("coverage per day and country, with HKJC's list and the runs", { skip }, async () => {
   const c = (await get("/coverage?from=2026-12-01&to=2026-12-04")).body;
   assert.ok(c.days.some((d) => d.country === "AUS" && d.races > 0));

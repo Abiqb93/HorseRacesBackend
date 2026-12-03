@@ -139,5 +139,102 @@ export function createRouter({ db }) {
     });
   }));
 
+  /* --------------------------------------------- racing.com (rc_* tables, run_racingcom.py) */
+
+  const speedOf = (s) =>
+    s
+      ? {
+          barrier_drawn: s.barrier_speed, finish_time_s: num(s.finish_time_s), behind_s: num(s.time_behind_winner_s), distance_run_m: num(s.distance_run_m),
+          last_600m_s: num(s.last_600m_s), last_200m_s: num(s.last_200m_s), early_ms: num(s.early_speed_ms), mid_ms: num(s.mid_speed_ms), late_ms: num(s.late_speed_ms),
+          peak_ms: num(s.peak_speed_ms), peak_at: s.peak_speed_location, avg_ms: num(s.avg_speed_ms), from_rail_m: num(s.distance_from_rail_m),
+        }
+      : null;
+  const runnerOf = (u, s, full = false) => ({
+    runner_id: u.runner_id, horse_id: u.horse_id, horse: u.horse_name, horse_key: u.horse_key, country: u.horse_country, number: u.saddle_number,
+    barrier: u.barrier, pos: u.finish_position, finish: u.finish, scratched: !!u.scratched, margin: u.margin, margin_l: num(u.margin_l),
+    weight_kg: num(u.weight_kg), claim_kg: num(u.claim_kg), sp: num(u.starting_price), prize: u.prize_money, bonus: u.bonus_money,
+    pos_800m: u.pos_800m, pos_400m: u.pos_400m, jockey: u.jockey_name, jockey_id: u.jockey_id, trainer: u.trainer_name, trainer_id: u.trainer_id,
+    comment: u.comment, stewards: u.stewards_comment, speed: speedOf(s),
+    ...(full && s ? { sectionals: parseJson(s.sectionals, []), splits: parseJson(s.splits, []) } : {}),
+  });
+  const raceOf = (r) => ({
+    race_id: r.race_id, meet_id: r.meet_id, date: asDay(r.meeting_date), venue: r.venue, course: r.venue_name, state: r.state, race_no: r.race_number,
+    title: r.race_name, status: r.race_status, off_utc: asTime(r.start_time_utc), class: r.race_class, metres: r.distance_m, conditions: r.conditions,
+    going: [r.track_condition, r.track_rating].filter(Boolean).join(" ") || null, prize: r.total_prize_money, prize_by_place: parseJson(r.prize_by_position, []),
+    winning_time: r.winning_time, time_vs_standard: r.time_vs_standard, timing_source: r.timing_source, url: r.race_url,
+    result_held: !!r.results_fetched_at, speed_held: !!r.timing_complete, fetched_utc: asTime(r.results_fetched_at ?? r.fetched_at),
+  });
+
+  router.get("/au/races", wrap(async (req, res) => {
+    const date = String(req.query.date ?? "");
+    if (!DAY.test(date)) return res.status(400).json({ error: "date must be YYYY-MM-DD" });
+    const trials = req.query.trials === "1";
+    const races = await q(
+      `SELECT r.*, m.venue_name, m.state FROM rc_races r JOIN rc_meetings m USING (meet_id)
+       WHERE r.meeting_date = ? ${trials ? "" : "AND m.is_trial = 0 AND m.is_jumpout = 0"} ORDER BY m.state, m.venue_name, r.race_number`,
+      [date]
+    );
+    const ids = races.map((r) => r.race_id);
+    const runners = ids.length ? await q("SELECT * FROM rc_runners WHERE race_id IN (?) ORDER BY race_id, scratched, finish_position IS NULL, finish_position, saddle_number", [ids]) : [];
+    const speed = ids.length ? await q("SELECT * FROM rc_speed WHERE race_id IN (?)", [ids]) : [];
+    const sp = new Map(speed.map((s) => [`${s.race_id}|${s.runner_id}`, s]));
+    const by = new Map();
+    for (const u of runners) {
+      if (!by.has(u.race_id)) by.set(u.race_id, []);
+      by.get(u.race_id).push(runnerOf(u, sp.get(`${u.race_id}|${u.runner_id}`)));
+    }
+    res.json({ date, source: "racing.com", data: races.map((r) => ({ ...raceOf(r), runners: by.get(r.race_id) ?? [] })) });
+  }));
+
+  router.get("/au/race/:raceId", wrap(async (req, res) => {
+    const id = String(req.params.raceId);
+    if (!/^\d{1,16}$/.test(id)) return res.status(400).json({ error: "race id must be racing.com's number" });
+    const [r] = await q("SELECT r.*, m.venue_name, m.state FROM rc_races r JOIN rc_meetings m USING (meet_id) WHERE r.race_id = ?", [id]);
+    if (!r) return res.status(404).json({ error: "Not held." });
+    const runners = await q("SELECT * FROM rc_runners WHERE race_id = ? ORDER BY scratched, finish_position IS NULL, finish_position, saddle_number", [id]);
+    const speed = await q("SELECT * FROM rc_speed WHERE race_id = ?", [id]);
+    const sp = new Map(speed.map((s) => [s.runner_id, s]));
+    res.json({ ...raceOf(r), field_sectionals: parseJson(r.field_sectionals, []), runners: runners.map((u) => runnerOf(u, sp.get(u.runner_id), true)) });
+  }));
+
+  router.get("/au/horse", wrap(async (req, res) => {
+    const id = req.query.horse_id ? String(req.query.horse_id) : null;
+    const key = id ? null : horseKey(req.query.name);
+    if (!id && !key) return res.status(400).json({ error: "name or horse_id is required" });
+    if (id && !/^\d{1,16}$/.test(id)) return res.status(400).json({ error: "horse_id must be racing.com's number" });
+    const rows = await q(
+      `SELECT u.*, r.*, m.venue_name, m.state, s.barrier_speed, s.finish_time_s, s.time_behind_winner_s, s.distance_run_m, s.last_600m_s, s.last_200m_s,
+              s.early_speed_ms, s.mid_speed_ms, s.late_speed_ms, s.peak_speed_ms, s.peak_speed_location, s.avg_speed_ms, s.distance_from_rail_m
+       FROM rc_runners u JOIN rc_races r USING (race_id) JOIN rc_meetings m USING (meet_id) LEFT JOIN rc_speed s USING (race_id, runner_id)
+       WHERE ${id ? "u.horse_id = ?" : "u.horse_key = ?"} ORDER BY r.meeting_date DESC, r.race_number DESC LIMIT 500`,
+      [id ?? key]
+    );
+    res.json({
+      horse_id: id ?? rows[0]?.horse_id ?? null, horse_key: key ?? rows[0]?.horse_key ?? null,
+      data: rows.map((x) => ({ ...raceOf(x), ...runnerOf(x, x.finish_time_s != null || x.last_600m_s != null ? x : null) })),
+    });
+  }));
+
+  router.get("/au/coverage", wrap(async (req, res) => {
+    const from = String(req.query.from ?? "");
+    const to = String(req.query.to ?? "");
+    if (!DAY.test(from) || !DAY.test(to)) return res.status(400).json({ error: "from and to must be YYYY-MM-DD" });
+    const days = await q(
+      `SELECT r.meeting_date AS d, COUNT(DISTINCT CASE WHEN m.is_trial = 0 AND m.is_jumpout = 0 THEN m.meet_id END) AS meetings,
+              COUNT(DISTINCT CASE WHEN m.is_trial = 1 OR m.is_jumpout = 1 THEN m.meet_id END) AS trial_meetings,
+              SUM(m.is_trial = 0 AND m.is_jumpout = 0) AS races, SUM(m.is_trial = 0 AND m.is_jumpout = 0 AND r.race_status = 'Paying') AS paying,
+              SUM(m.is_trial = 0 AND m.is_jumpout = 0 AND r.race_status = 'Abandoned') AS abandoned,
+              SUM(r.results_fetched_at IS NOT NULL) AS results, SUM(r.speed_fetched_at IS NOT NULL) AS speed_tried, SUM(r.timing_complete = 1) AS speed_held
+       FROM rc_races r JOIN rc_meetings m USING (meet_id) WHERE r.meeting_date BETWEEN ? AND ? GROUP BY r.meeting_date ORDER BY r.meeting_date`,
+      [from, to]
+    );
+    const [raw] = await q("SELECT COUNT(*) AS n, SUM(credits) AS credits FROM parsebot_raw WHERE source = 'racing.com'");
+    res.json({
+      from, to, source: "racing.com",
+      days: days.map((d) => ({ date: asDay(d.d), meetings: num(d.meetings), trial_meetings: num(d.trial_meetings), races: num(d.races), paying: num(d.paying), abandoned: num(d.abandoned), results: num(d.results), speed_tried: num(d.speed_tried), speed_held: num(d.speed_held) })),
+      raw: { answers: num(raw?.n), credits: num(raw?.credits) },
+    });
+  }));
+
   return router;
 }
