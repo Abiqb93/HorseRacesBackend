@@ -49,7 +49,11 @@ function parseRow(row) {
 }
 const toDb = (value) => Object.fromEntries(Object.entries(value).map(([k, v]) => [k, JSON_FIELDS.has(k) ? JSON.stringify(v) : v]));
 
-export function createRouter({ db, bcrypt, env = process.env, now = () => new Date(), limiter = makeLimiter() }) {
+/**
+ * examples, label and open are there for a second site on the same CRM (winchell/router.mjs): its own one example a
+ * list, its own name in the logs, its own open-access switch. Mill Ridge passes none of them.
+ */
+export function createRouter({ db, bcrypt, env = process.env, now = () => new Date(), limiter = makeLimiter(), examples = EXAMPLES, label = "millridge", open = OPEN_ACCESS }) {
   const q = (sql, params = []) =>
     new Promise((resolve, reject) => db.query(sql, params, (err, rows) => (err ? reject(err) : resolve(rows))));
   // The team lives in mr_members, managed from the site's Team page. OWNER is the admin who can always sign in
@@ -86,7 +90,7 @@ export function createRouter({ db, bcrypt, env = process.env, now = () => new Da
         const cols = Object.keys(r);
         return (await q(`INSERT INTO ${table} (${cols.join(", ")}) VALUES (${cols.map(() => "?").join(", ")})`, cols.map((c) => r[c]))).insertId;
       };
-      const ex = EXAMPLES(t.slice(0, 10));
+      const ex = examples(t.slice(0, 10));
       const clientId = await put("mr_clients", toDb(ex.client));
       await put("mr_interactions", { ...ex.interaction, client_id: clientId }, { updated: false });
       const mareId = await put("mr_mares", { ...ex.mare, client_id: clientId });
@@ -108,7 +112,7 @@ export function createRouter({ db, bcrypt, env = process.env, now = () => new Da
     }
     return ready;
   };
-  isReady().catch((e) => console.error("millridge tables check failed (will retry):", e.message));
+  isReady().catch((e) => console.error(`${label} tables check failed (will retry):`, e.message));
 
 
   const router = express.Router();
@@ -117,7 +121,7 @@ export function createRouter({ db, bcrypt, env = process.env, now = () => new Da
 
   const wrap = (fn) => (req, res, next) =>
     Promise.resolve(fn(req, res, next)).catch((e) => {
-      console.error("millridge:", req.method, req.path, e.message);
+      console.error(`${label}:`, req.method, req.path, e.message);
       res.status(500).json({ error: "Server error" });
     });
 
@@ -159,7 +163,7 @@ export function createRouter({ db, bcrypt, env = process.env, now = () => new Da
       // Open access (the owner, 2 December 2026: "no accounts needed for now", then "Fully open"): with no token, a
       // visitor works as the team. Their changes are stamped "team"; managing the team still needs a sign-in. Set
       // OPEN_ACCESS to false to require sign-in again.
-      if (!token && OPEN_ACCESS) {
+      if (!token && open) {
         req.mr = { userId: "team", admin: true, guest: true, tokenHash: null };
         return next();
       }

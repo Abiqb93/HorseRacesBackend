@@ -29,6 +29,10 @@ const allowedOrigins = [
   // YULONG_ORIGINS adds others where set.
   'https://yulong-racing-analytics.netlify.app',
   ...String(process.env.YULONG_ORIGINS || '').split(',').map((s) => s.trim()).filter(Boolean),
+  // Winchell Analytics (winchell/router.mjs) on Netlify, under the site name it will be deployed as;
+  // WINCHELL_ORIGINS adds others (a custom domain) where set.
+  'https://winchell-racing-analytics.netlify.app',
+  ...String(process.env.WINCHELL_ORIGINS || '').split(',').map((s) => s.trim()).filter(Boolean),
 ];
 
 const GMAIL_USER = process.env.GMAIL_USER;
@@ -56,8 +60,8 @@ app.use(compression());
 app.use(cors({
   origin: (origin, callback) => {
     // Allow requests with no origin (like mobile apps or Postman) or from allowed origins
-    // and the Mill Ridge site's Netlify deploy previews (deploy-preview-N--mill-ridge-analytics.netlify.app)
-    if (!origin || allowedOrigins.includes(origin) || /^https:\/\/[a-z0-9-]+--mill-ridge-analytics\.netlify\.app$/.test(origin)) {
+    // and the Mill Ridge and Winchell sites' Netlify deploy previews (deploy-preview-N--mill-ridge-analytics.netlify.app)
+    if (!origin || allowedOrigins.includes(origin) || /^https:\/\/[a-z0-9-]+--(mill-ridge-analytics|winchell-racing-analytics)\.netlify\.app$/.test(origin)) {
       callback(null, true);
     } else {
       callback(new Error('Not allowed by CORS'));
@@ -280,6 +284,13 @@ app.use("/api/millridge", (req, res, next) =>
 const yulongRouter = import("./yulong/router.mjs").then(({ createRouter }) => createRouter({ db, bcrypt }));
 app.use("/api/yulong", (req, res, next) =>
   yulongRouter.then((router) => router(req, res, next)).catch(next)
+);
+
+// Winchell Analytics (winchell/router.mjs): the Mill Ridge CRM on its own wc_ tables and its own team
+// (WINCHELL_OWNER, WINCHELL_MEMBERS, WINCHELL_ADMINS, wc_members). Parses its own JSON body.
+const winchellRouter = import("./winchell/router.mjs").then(({ createRouter }) => createRouter({ db, bcrypt }));
+app.use("/api/winchell", (req, res, next) =>
+  winchellRouter.then((router) => router(req, res, next)).catch(next)
 );
 
 // Australian, New Zealand and Hong Kong racing (world/router.mjs): read-only, from the world_* tables that
