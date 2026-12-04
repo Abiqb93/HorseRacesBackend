@@ -18,7 +18,7 @@
  */
 import express from "express";
 import { ADDED_COLUMNS, TABLES } from "./schema.mjs";
-import { OUR_BREEDERS, cleanRun, hasTag, winKey, winTitle } from "./breeders.mjs";
+import { OUR_BREEDERS, OUR_OWNERS, cleanRun, hasTag, winKey, winTitle } from "./breeders.mjs";
 import { ENUMS, SCHEMAS, STAGE_PROBABILITY, validate } from "./validate.mjs";
 import { forecast, probabilityOf } from "./forecast.mjs";
 import { EXAMPLES } from "./examples.mjs";
@@ -290,14 +290,15 @@ export function createRouter({ db, bcrypt, env = process.env, now = () => new Da
     if (!id) return res.status(400).json({ error: "Bad id." });
     const [c] = await q("SELECT * FROM mr_clients WHERE id = ?", [id]);
     if (!c) return res.status(404).json({ error: "Not found." });
-    const [interactions, deals, campaigns, bred] = await Promise.all([
+    const [interactions, deals, campaigns, bred, owned] = await Promise.all([
       q("SELECT * FROM mr_interactions WHERE client_id = ? ORDER BY at DESC, id DESC", [id]),
       q("SELECT * FROM mr_deals WHERE client_id = ? ORDER BY updated_at DESC", [id]),
       q(`SELECT cc.status, cc.updated_at, k.id, k.name, k.channel, k.stallion_id, k.status AS campaign_status
          FROM mr_campaign_clients cc JOIN mr_campaigns k ON k.id = cc.campaign_id WHERE cc.client_id = ? ORDER BY k.starts DESC`, [id]),
       q("SELECT * FROM mr_breeder_horses WHERE client_id = ? ORDER BY race_date DESC", [id]),
+      q("SELECT * FROM mr_owner_horses WHERE client_id = ? ORDER BY race_date DESC", [id]),
     ]);
-    res.json({ ...parseRow(c), interactions: interactions.map(parseRow), deals: deals.map(parseRow), campaigns, bred: bred.map(parseRow) });
+    res.json({ ...parseRow(c), interactions: interactions.map(parseRow), deals: deals.map(parseRow), campaigns, bred: bred.map(parseRow), owned: owned.map(parseRow) });
   }));
 
   router.patch("/clients/:id", wrap((req, res) => update("client", req, res)));
@@ -484,26 +485,26 @@ export function createRouter({ db, bcrypt, env = process.env, now = () => new Da
   /* -------------------------------------------------------- our breeders */
 
   // The breeder as a client on the Our Breeders list: found by name (examples aside), made if new, tagged if not yet.
-  async function breederClient(name, by) {
+  async function breederClient(name, by, tag = OUR_BREEDERS, segment = "breeder") {
     const t = sqlTime(now());
     const [c] = await q("SELECT id, tags FROM mr_clients WHERE is_example = 0 AND LOWER(name) = LOWER(?) ORDER BY id LIMIT 1", [name]);
     if (c) {
       const tags = parseRow(c).tags;
-      if (!hasTag(tags)) {
-        await q("UPDATE mr_clients SET tags = ?, updated_at = ?, updated_by = ? WHERE id = ?", [JSON.stringify([...(Array.isArray(tags) ? tags : []), OUR_BREEDERS]), t, by, c.id]);
+      if (!hasTag(tags, tag)) {
+        await q("UPDATE mr_clients SET tags = ?, updated_at = ?, updated_by = ? WHERE id = ?", [JSON.stringify([...(Array.isArray(tags) ? tags : []), tag]), t, by, c.id]);
       }
       return { id: c.id, made: false };
     }
     const r = await q(
       `INSERT INTO mr_clients (name, segment, stage, source, tags, country, created_at, created_by, updated_at, updated_by)
-       VALUES (?, 'breeder', 'lead', 'Equibase result chart', ?, 'USA', ?, ?, ?, ?)`,
-      [name, JSON.stringify([OUR_BREEDERS]), t, by, t, by]
+       VALUES (?, ?, 'lead', ?, ?, 'USA', ?, ?, ?, ?)`,
+      [name, segment, tag === OUR_OWNERS ? 'US result charts' : 'Equibase result chart', JSON.stringify([tag]), t, by, t, by]
     );
     return { id: r.insertId, made: true };
   }
-  async function keepHorse(clientId, r, source) {
+  async function keepHorse(clientId, r, source, table = "mr_breeder_horses") {
     await q(
-      `INSERT IGNORE INTO mr_breeder_horses (client_id, horse, stallion, dam, yob, sex, race_date, track, track_name, race_number, race_type,
+      `INSERT IGNORE INTO ${table} (client_id, horse, stallion, dam, yob, sex, race_date, track, track_name, race_number, race_type,
          finish, field_size, speed_figure, source, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [clientId, r.horse, r.stallion, r.dam, r.yob, r.sex, r.race_date, r.track, r.track_name, r.race_number, r.race_type, r.finish, r.field_size, r.speed_figure, source, sqlTime(now())]
     );
@@ -556,6 +557,34 @@ export function createRouter({ db, bcrypt, env = process.env, now = () => new Da
     const by = new Map();
     for (const h of horses) by.set(h.client_id, [...(by.get(h.client_id) ?? []), parseRow(h)]);
     res.json({ list: OUR_BREEDERS, data: clients.map(parseRow).filter((c) => hasTag(c.tags)).map((c) => ({ ...c, horses: by.get(c.id) ?? [] })) });
+  }));
+
+  /* ----------------------------------------------------------- our owners */
+
+  // The owners' list: every run by our stallions whose owner the chart names keeps the horse against that owner, a
+  // client on Our Owners (segment owner). No action is made: the list is kept, the team decides whom to contact.
+  router.post("/owners/results", wrap(async (req, res) => {
+    const runs = (Array.isArray(req.body?.runs) ? req.body.runs : []).slice(0, 2000).map(cleanRun).filter(Boolean);
+    const out = { runs: runs.length, with_owner: 0, owners_made: 0, horses: 0 };
+    for (const r of runs) {
+      if (!r.owner) continue;
+      out.with_owner += 1;
+      const c = await breederClient(r.owner, req.mr.userId, OUR_OWNERS, "owner");
+      out.owners_made += c.made ? 1 : 0;
+      await keepHorse(c.id, r, "US result chart", "mr_owner_horses");
+      out.horses += 1;
+    }
+    res.json(out);
+  }));
+
+  router.get("/owners", wrap(async (req, res) => {
+    const [clients, horses] = await Promise.all([
+      q("SELECT * FROM mr_clients WHERE is_example = 0 AND tags LIKE ? ORDER BY name", [`%${OUR_OWNERS}%`]),
+      q("SELECT * FROM mr_owner_horses ORDER BY race_date DESC, horse"),
+    ]);
+    const by = new Map();
+    for (const h of horses) by.set(h.client_id, [...(by.get(h.client_id) ?? []), parseRow(h)]);
+    res.json({ list: OUR_OWNERS, data: clients.map(parseRow).filter((c) => hasTag(c.tags, OUR_OWNERS)).map((c) => ({ ...c, horses: by.get(c.id) ?? [] })) });
   }));
 
   /* ------------------------------------------------- forecast and dashboard */

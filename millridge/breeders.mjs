@@ -8,6 +8,8 @@
  * action to contact the breeder, keyed on the race so a rerun never adds a second.
  */
 export const OUR_BREEDERS = "Our Breeders";
+/** Owners of horses by our stallions (4 December 2026: "In CRM maintain a list of Owners that have own horses bred to Winchell stallions"). */
+export const OUR_OWNERS = "Our Owners";
 
 const clean = (v, n) => {
   const s = String(v ?? "").replace(/\s+/g, " ").trim();
@@ -23,7 +25,7 @@ export function cleanRun(r) {
   if (!horse || !date || !Number.isInteger(race) || race < 1 || race > 40) return null;
   const num = (v, lo, hi) => (Number.isInteger(Number(v)) && Number(v) >= lo && Number(v) <= hi ? Number(v) : null);
   return {
-    horse, stallion: clean(r.stallion, 120), breeder: clean(r.breeder, 200), race_date: date, track: clean(r.track, 60),
+    horse, stallion: clean(r.stallion, 120), breeder: clean(r.breeder, 200), owner: clean(r.owner, 200), race_date: date, track: clean(r.track, 60),
     track_name: clean(r.track_name, 80), race_number: race, race_type: clean(r.race_type, 160), finish: num(r.finish, 1, 40),
     field_size: num(r.field_size, 1, 40), dam: clean(r.dam, 120), yob: num(r.yob, 1980, 2100), sex: clean(r.sex, 2),
     speed_figure: num(r.speed_figure, 0, 200), purse: num(r.purse, 0, 100_000_000),

@@ -100,6 +100,13 @@ export const TABLES = [
     finish SMALLINT, field_size SMALLINT, speed_figure SMALLINT, source VARCHAR(60), created_at DATETIME NOT NULL,
     PRIMARY KEY (client_id, horse, race_date, race_number), KEY idx_mr_bh_horse (horse)
   )`,
+  // Our Owners: the horses by our stallions kept against their owner (a client on the Our Owners list).
+  `CREATE TABLE IF NOT EXISTS mr_owner_horses (
+    client_id INT NOT NULL, horse VARCHAR(120) NOT NULL, stallion VARCHAR(120), dam VARCHAR(120), yob SMALLINT, sex VARCHAR(2),
+    race_date DATE NOT NULL, track VARCHAR(60), track_name VARCHAR(80), race_number SMALLINT NOT NULL, race_type VARCHAR(160),
+    finish SMALLINT, field_size SMALLINT, speed_figure SMALLINT, source VARCHAR(60), created_at DATETIME NOT NULL,
+    PRIMARY KEY (client_id, horse, race_date, race_number), KEY idx_mr_oh_horse (horse)
+  )`,
   // The Mill Ridge team: who may sign in, and who may manage the team and delete clients.
   `CREATE TABLE IF NOT EXISTS mr_members (
     user_id VARCHAR(64) PRIMARY KEY, role VARCHAR(10) NOT NULL DEFAULT 'member',

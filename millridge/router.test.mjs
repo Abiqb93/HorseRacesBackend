@@ -24,7 +24,7 @@ before(async () => {
   const q = (sql, p = []) => new Promise((ok, no) => db.query(sql, p, (e, r) => (e ? no(e) : ok(r))));
   await q("CREATE TABLE IF NOT EXISTS UserAccounts (user_id VARCHAR(64), name VARCHAR(100), email VARCHAR(200), password_hash VARCHAR(100))");
   await q("DELETE FROM UserAccounts");
-  for (const t of ["mr_members", "mr_sessions", "mr_clients", "mr_interactions", "mr_deals", "mr_campaigns", "mr_campaign_clients", "mr_content", "mr_mares", "mr_tasks", "mr_meta", "mr_breeder_horses"]) await q(`DROP TABLE IF EXISTS ${t}`);
+  for (const t of ["mr_members", "mr_sessions", "mr_clients", "mr_interactions", "mr_deals", "mr_campaigns", "mr_campaign_clients", "mr_content", "mr_mares", "mr_tasks", "mr_meta", "mr_breeder_horses", "mr_owner_horses"]) await q(`DROP TABLE IF EXISTS ${t}`);
   const hash = await bcrypt.hash("right-password", 4);
   await q("INSERT INTO UserAccounts VALUES ('tomtest','Tom Test','tom@example.test',?),('eleanortest','Eleanor Test','eleanor@example.test',?),('outsider','Out Sider','out@example.test',?)", [hash, hash, hash]);
   const app = express();
@@ -226,4 +226,25 @@ test("Our Breeders: a winner's breeder becomes a client on the list with one act
   assert.equal(page.name, "Second Farm");
   assert.equal(page.bred[0].horse, "Priya");
   assert.equal((await call("POST", "/actions", { body: { title: "" } })).status, 400);
+});
+
+test("Our Owners: an owner named on a run joins the list with the horse kept; a rerun adds nothing; no action is made", { skip }, async () => {
+  const run = { horse: "Owned Runner", stallion: "Gun Runner", owner: "Example Owner Stable", breeder: null, race_date: "2026-09-01", track: "SAR",
+    track_name: "Saratoga", race_number: 4, finish: 2, field_size: 9 };
+  const tasksBefore = (await call("GET", "/tasks")).body.data.length;
+  const first = await call("POST", "/owners/results", { body: { runs: [run, { ...run, horse: "No Owner", owner: null }, { horse: "" }] } });
+  assert.deepEqual(first.body, { runs: 2, with_owner: 1, owners_made: 1, horses: 1 });
+  const again = await call("POST", "/owners/results", { body: { runs: [run] } });
+  assert.deepEqual(again.body, { runs: 1, with_owner: 1, owners_made: 0, horses: 1 });
+  const list = (await call("GET", "/owners")).body;
+  assert.equal(list.list, "Our Owners");
+  const o = list.data.find((c) => c.name === "Example Owner Stable");
+  assert.ok(o && o.segment === "owner" && o.tags.includes("Our Owners"));
+  assert.equal(o.horses.length, 1);
+  assert.equal((await call("GET", `/clients/${o.id}`)).body.owned[0].horse, "Owned Runner");
+  assert.equal((await call("GET", "/tasks")).body.data.length, tasksBefore);
+  // a breeder who also owns keeps both tags
+  await call("POST", "/owners/results", { body: { runs: [{ ...run, owner: "Example Breeder LLC" }] } });
+  const both = (await call("GET", "/owners")).body.data.find((c) => c.name === "Example Breeder LLC");
+  assert.ok(both.tags.includes("Our Breeders") && both.tags.includes("Our Owners"));
 });
