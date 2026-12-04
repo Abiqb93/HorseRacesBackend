@@ -510,9 +510,11 @@ export function createRouter({ db, bcrypt, env = process.env, now = () => new Da
     );
   }
 
-  // The results job's daily call: every run by our stallions with its breeder; a winner's breeder gets one action.
+  // The results job's daily call: every run by our stallions with its breeder; a winner's breeder gets one action,
+  // unless the call says actions: false (Winchell, 4 December 2026: "do not auto create those actions, let the user create them").
   router.post("/breeders/results", wrap(async (req, res) => {
     const runs = (Array.isArray(req.body?.runs) ? req.body.runs : []).slice(0, 2000).map(cleanRun).filter(Boolean);
+    const autoActions = req.body?.actions !== false;
     const out = { runs: runs.length, with_breeder: 0, breeders_made: 0, horses: 0, actions_made: 0 };
     const t = sqlTime(now());
     for (const r of runs) {
@@ -522,7 +524,7 @@ export function createRouter({ db, bcrypt, env = process.env, now = () => new Da
       out.breeders_made += c.made ? 1 : 0;
       await keepHorse(c.id, r, "Equibase result chart");
       out.horses += 1;
-      if (r.finish === 1) {
+      if (autoActions && r.finish === 1) {
         const made = await q(
           `INSERT IGNORE INTO mr_tasks (title, client_id, due_at, notes, source_key, created_at, created_by, updated_at, updated_by)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
