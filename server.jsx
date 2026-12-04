@@ -72,6 +72,9 @@ app.use(cors({
   // was made in and who made it (profile/stamp.mjs).
   allowedHeaders: ['Content-Type', 'Authorization', 'X-Profile-User', 'X-Acting-User'],
   credentials: true, // Allow cookies or credentials
+  // Every request now carries "Authorization: Bearer" (auth/session.mjs), which makes even a read ask
+  // permission first. Browsers keep that answer for up to two hours instead of asking every time.
+  maxAge: 7200,
 }));
 
 // MySQL database connection configuration.
@@ -144,6 +147,18 @@ db.query(
   )`,
   (err) => { if (err) console.error("profile_activity table check failed:", err.message); }
 );
+
+// Sign-in sessions (auth/session.mjs). SITE_AUTH=off (default) changes nothing, report counts the
+// requests that would be refused (GET /api/auth-report), enforce refuses them. Registered ahead of every
+// route; the body is checked again after express.json() further down.
+const siteSessions = import("./auth/session.mjs").then(({ createSessions }) => {
+  const s = createSessions({ db });
+  s.ensureTable().catch((err) => console.error("site_sessions table check failed:", err.message));
+  return { s, early: s.middleware("early"), body: s.middleware("body") };
+});
+app.use((req, res, next) => {
+  siteSessions.then(({ early }) => early(req, res, next)).catch((err) => { console.error("session middleware failed:", err.message); next(); });
+});
 
 // Registered here, ahead of every route, so every change is seen. The module
 // loads asynchronously; until it has, a change passes through unstamped.
@@ -232,7 +247,7 @@ const validTables = [
   'racenets', 'api_races', 'horse_names', 'selected_horses', 'APIData_Table2', 'race_selection_log', 'mareupdates', 'dampedigree_ratings', 'Companies', 
   'sire_age_reports', 'sire_country_reports', 'sire_sex_reports', 'sire_worldwide_reports', 'sire_crop_reports', 'sire_distance_reports', 
   'sire_going_unknown', 'sire_going_firm', 'sire_going_good_firm', 'sire_going_good', 'sire_going_heavy', 'sire_going_soft', 'sire_uplift', 'ClosingEntries',
-  'RacesAndEntries', 'horseTracking', 'attheraces', 'FranceRaceRecords', 'IrelandRaceRecords', 'reviewed_results', 'horse_tracking_shares', 'race_watchlist', 
+  'RacesAndEntries', 'horseTracking', 'attheraces', 'FranceRaceRecords', 'IrelandRaceRecords', 'reviewed_results', 'horse_tracking_shares', 
   'sire_tracking', 'dam_tracking', 'owner_tracking', 'predicted_timeform', 'racingpost', 'notify_horses', 'pars_data', 'potential_stallion', 'StrideParsPercentilesPerTrack', 
   'StrideParsPerMeeting', 'RaceNet_Data', 'sire_uplift', 'foalSale_Dashboard', 'foalSale_Pedigree', 'foalSale_StallionStats', 'foalSale_Sales', 'foalSale_StudFeeAnalysis', 'jockey_tracking', 'report_potential_stallions',
   'sectionsparsed', 'stallion-fee', 'racingpost_results', 'tracker_entries', 'tracker_horses',
@@ -2917,6 +2932,9 @@ app.get('/api/ConfirmationsTracking', (req, res) => {
 // import). A route below that declares less is held to this too; the
 // hit-sales settings, which keep to 64–256 KB, are registered above it.
 app.use(express.json({ limit: "8mb" }));
+app.use((req, res, next) => {
+  siteSessions.then(({ body }) => body(req, res, next)).catch((err) => { console.error("session middleware failed:", err.message); next(); });
+});
 
 // A change to what a user tracks, or a result they mark reviewed, rebuilds
 // their home page lists a few seconds later (home/builder.mjs). The deletes by
@@ -12209,8 +12227,37 @@ app.post('/api/login', (req, res) => {
       return res.status(401).json({ message: 'Invalid credentials.' });
     }
 
-    return res.status(200).json({ message: 'Login successful', userId: user.user_id });
+    // A session token as well as the user id: the site sends it as "Authorization: Bearer" from here on.
+    siteSessions
+      .then(({ s }) => s.issue(user.user_id))
+      .then(({ token, expiresAt }) => res.status(200).json({ message: 'Login successful', userId: user.user_id, token, expiresAt }))
+      .catch((issueErr) => {
+        console.error('Session issue failed:', issueErr.message);
+        return res.status(200).json({ message: 'Login successful', userId: user.user_id });
+      });
   });
+});
+
+app.post('/api/logout', (req, res) => {
+  siteSessions
+    .then(async ({ s }) => {
+      const { bearer } = await import("./auth/session.mjs");
+      await s.revoke(bearer(req));
+      res.json({ ok: true });
+    })
+    .catch(() => res.json({ ok: true }));
+});
+
+// What SITE_AUTH=report has counted: route, reason and count, no user ids. A service token is needed.
+app.get('/api/auth-report', (req, res) => {
+  siteSessions
+    .then(async ({ s }) => {
+      const { bearer } = await import("./auth/session.mjs");
+      const who = await s.principal(bearer(req));
+      if (!who?.service) return res.status(401).json({ error: "service token required" });
+      res.json(s.reportJson());
+    })
+    .catch((err) => res.status(500).json({ error: err.message }));
 });
 
 
@@ -17475,8 +17522,8 @@ app.post("/api/user-preps-reviewlist", (req, res) => {
 //   - Schema changes are an explicit call, never automatic at boot. Promotion
 //     needs four columns on APIData_Table2; POST /api/france/schema adds them.
 //
-// Guard the write routes in production by setting FRANCE_ADMIN_TOKEN; requests
-// must then carry a matching x-admin-token header.
+// The write routes need FRANCE_ADMIN_TOKEN set on the server and a matching x-admin-token header;
+// with no token set they are closed.
 // ---------------------------------------------------------------------------
 
 let _france = null;
@@ -17495,13 +17542,14 @@ async function loadFrance() {
 
 function franceAdminOk(req) {
   const expected = process.env.FRANCE_ADMIN_TOKEN;
-  if (!expected) return true; // unguarded unless a token is configured
+  // Closed when no token is set (4 December 2026): these routes rebuild and write France data.
+  if (!expected) return false;
   return req.get("x-admin-token") === expected;
 }
 
 function requireFranceAdmin(req, res) {
   if (franceAdminOk(req)) return true;
-  res.status(401).json({ error: "x-admin-token required" });
+  res.status(process.env.FRANCE_ADMIN_TOKEN ? 401 : 503).json({ error: process.env.FRANCE_ADMIN_TOKEN ? "x-admin-token required" : "FRANCE_ADMIN_TOKEN is not set on the server" });
   return false;
 }
 
