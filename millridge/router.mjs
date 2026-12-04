@@ -6,6 +6,7 @@
  *   GET  /me
  *   GET  /summary                              clients by stage, deals by stallion and stage, the last 30 days
  *   GET|POST /clients        GET|PATCH|DELETE /clients/:id     (DELETE: admins)
+ *   POST /clients/merge      clients one by name made one ({ dry: true } lists them; admins)
  *   POST /clients/:id/interactions             GET /interactions   DELETE /interactions/:id
  *   GET|POST /mares   PATCH|DELETE /mares/:id   GET|POST /tasks   PATCH|DELETE /tasks/:id
  *   GET /forecast   GET /dashboard   GET /team   PUT|DELETE /team/:userId (admins)
@@ -18,7 +19,7 @@
  */
 import express from "express";
 import { ADDED_COLUMNS, TABLES } from "./schema.mjs";
-import { OUR_BREEDERS, OUR_OWNERS, cleanRun, hasTag, winKey, winTitle } from "./breeders.mjs";
+import { OUR_BREEDERS, OUR_OWNERS, cleanRun, hasTag, nameKey, winKey, winTitle } from "./breeders.mjs";
 import { ENUMS, SCHEMAS, STAGE_PROBABILITY, validate } from "./validate.mjs";
 import { forecast, probabilityOf } from "./forecast.mjs";
 import { EXAMPLES } from "./examples.mjs";
@@ -301,6 +302,66 @@ export function createRouter({ db, bcrypt, env = process.env, now = () => new Da
     res.json({ ...parseRow(c), interactions: interactions.map(parseRow), deals: deals.map(parseRow), campaigns, bred: bred.map(parseRow), owned: owned.map(parseRow) });
   }));
 
+  // Clients that are one by name (nameKey) made one (Winchell, 4 December 2026: "merge clients based on name matching"):
+  // the lowest id is kept; the others' fields fill its empty ones, their tags, notes, horses, touches, deals, mares, tasks
+  // and campaigns move to it, and they are removed. { dry: true } lists the groups and changes nothing; { ids: [keep,
+  // ...others] } merges just those clients, whatever their names.
+  const FILL = ["company", "title", "email", "phone", "country", "region", "city", "segment", "owner_user", "source",
+    "linkedin_url", "instagram", "website"];
+  const blank = (v) => v == null || v === "" || (typeof v === "object" && !Object.keys(v).length);
+  router.post("/clients/merge", wrap(async (req, res) => {
+    if (!req.mr.admin) return res.status(403).json({ error: "Only an admin can merge clients." });
+    const rows = (await q("SELECT * FROM mr_clients WHERE is_example = 0 ORDER BY id")).map(parseRow);
+    let groups;
+    if (Array.isArray(req.body?.ids)) {
+      const ids = [...new Set(req.body.ids.map(Number).filter(Number.isInteger))];
+      const g = ids.map((i) => rows.find((r) => r.id === i)).filter(Boolean);
+      if (g.length < 2) return res.status(400).json({ error: "ids: two or more clients." });
+      groups = [g];
+    } else {
+      const by = new Map();
+      for (const r of rows) {
+        const k = nameKey(r.name);
+        if (k) by.set(k, [...(by.get(k) ?? []), r]);
+      }
+      groups = [...by.values()].filter((g) => g.length > 1);
+    }
+    const out = {
+      groups: groups.length, clients: groups.reduce((n, g) => n + g.length, 0), removed: 0,
+      data: groups.map(([keep, ...rest]) => ({ keep: { id: keep.id, name: keep.name }, merge: rest.map((r) => ({ id: r.id, name: r.name })) })),
+    };
+    if (req.body?.dry) return res.json({ ...out, dry: true });
+    const t = sqlTime(now());
+    for (const [keep, ...rest] of groups) {
+      const from = rest.map((r) => r.id);
+      const set = {};
+      for (const f of FILL) if (blank(keep[f])) { const v = rest.map((r) => r[f]).find((v) => !blank(v)); if (v !== undefined) set[f] = v; }
+      for (const f of ["prefs", "demographics"]) if (blank(keep[f])) { const v = rest.map((r) => r[f]).find((v) => !blank(v)); if (v !== undefined) set[f] = JSON.stringify(v); }
+      const tags = [...new Set([keep, ...rest].flatMap((r) => (Array.isArray(r.tags) ? r.tags : [])))];
+      set.tags = JSON.stringify(tags);
+      const notes = [...new Set([keep, ...rest].map((r) => (r.notes ?? "").trim()).filter(Boolean))];
+      set.notes = notes.length ? notes.join("\n\n") : null;
+      const last = [keep, ...rest].map((r) => r.last_contact).filter(Boolean).map((d) => (d instanceof Date ? sqlTime(d).slice(0, 10) : String(d).slice(0, 10))).sort().at(-1);
+      if (last) set.last_contact = last;
+      set.updated_at = t;
+      set.updated_by = req.mr.userId;
+      const cols = Object.keys(set);
+      await q(`UPDATE mr_clients SET ${cols.map((c) => `${c} = ?`).join(", ")} WHERE id = ?`, [...cols.map((c) => set[c]), keep.id]);
+      const inn = `(${from.map(() => "?").join(", ")})`;
+      for (const tbl of ["mr_interactions", "mr_deals", "mr_mares", "mr_tasks"]) {
+        await q(`UPDATE ${tbl} SET client_id = ? WHERE client_id IN ${inn}`, [keep.id, ...from]);
+      }
+      // a horse or campaign both clients hold is kept once
+      for (const tbl of ["mr_breeder_horses", "mr_owner_horses", "mr_campaign_clients"]) {
+        await q(`UPDATE IGNORE ${tbl} SET client_id = ? WHERE client_id IN ${inn}`, [keep.id, ...from]);
+        await q(`DELETE FROM ${tbl} WHERE client_id IN ${inn}`, from);
+      }
+      const r = await q(`DELETE FROM mr_clients WHERE id IN ${inn}`, from);
+      out.removed += r.affectedRows;
+    }
+    res.json(out);
+  }));
+
   router.patch("/clients/:id", wrap((req, res) => update("client", req, res)));
 
   router.delete("/clients/:id", wrap(async (req, res) => {
@@ -485,13 +546,25 @@ export function createRouter({ db, bcrypt, env = process.env, now = () => new Da
   /* -------------------------------------------------------- our breeders */
 
   // The breeder as a client on the Our Breeders list: found by name (examples aside), made if new, tagged if not yet.
-  async function breederClient(name, by, tag = OUR_BREEDERS, segment = "breeder") {
+  // Every client by its name key (nameKey), read once a call: a results call names hundreds of breeders and owners, and
+  // "Gainesway Thoroughbreds LTD." on one chart is "Gainesway Thoroughbreds LTD" on another, one client.
+  async function clientIndex() {
+    const idx = new Map();
+    for (const c of await q("SELECT id, name, tags FROM mr_clients WHERE is_example = 0 ORDER BY id")) {
+      const k = nameKey(c.name);
+      if (k && !idx.has(k)) idx.set(k, { id: c.id, tags: parseRow(c).tags });
+    }
+    return idx;
+  }
+  async function breederClient(name, by, tag = OUR_BREEDERS, segment = "breeder", idx = null) {
+    idx = idx ?? (await clientIndex());
     const t = sqlTime(now());
-    const [c] = await q("SELECT id, tags FROM mr_clients WHERE is_example = 0 AND LOWER(name) = LOWER(?) ORDER BY id LIMIT 1", [name]);
+    const k = nameKey(name);
+    const c = idx.get(k);
     if (c) {
-      const tags = parseRow(c).tags;
-      if (!hasTag(tags, tag)) {
-        await q("UPDATE mr_clients SET tags = ?, updated_at = ?, updated_by = ? WHERE id = ?", [JSON.stringify([...(Array.isArray(tags) ? tags : []), tag]), t, by, c.id]);
+      if (!hasTag(c.tags, tag)) {
+        c.tags = [...(Array.isArray(c.tags) ? c.tags : []), tag];
+        await q("UPDATE mr_clients SET tags = ?, updated_at = ?, updated_by = ? WHERE id = ?", [JSON.stringify(c.tags), t, by, c.id]);
       }
       return { id: c.id, made: false };
     }
@@ -500,6 +573,7 @@ export function createRouter({ db, bcrypt, env = process.env, now = () => new Da
        VALUES (?, ?, 'lead', ?, ?, 'USA', ?, ?, ?, ?)`,
       [name, segment, tag === OUR_OWNERS ? 'US result charts' : 'Equibase result chart', JSON.stringify([tag]), t, by, t, by]
     );
+    if (k) idx.set(k, { id: r.insertId, tags: [tag] });
     return { id: r.insertId, made: true };
   }
   async function keepHorse(clientId, r, source, table = "mr_breeder_horses") {
@@ -516,11 +590,12 @@ export function createRouter({ db, bcrypt, env = process.env, now = () => new Da
     const runs = (Array.isArray(req.body?.runs) ? req.body.runs : []).slice(0, 2000).map(cleanRun).filter(Boolean);
     const autoActions = req.body?.actions !== false;
     const out = { runs: runs.length, with_breeder: 0, breeders_made: 0, horses: 0, actions_made: 0 };
+    const idx = await clientIndex();
     const t = sqlTime(now());
     for (const r of runs) {
       if (!r.breeder) continue;
       out.with_breeder += 1;
-      const c = await breederClient(r.breeder, req.mr.userId);
+      const c = await breederClient(r.breeder, req.mr.userId, OUR_BREEDERS, "breeder", idx);
       out.breeders_made += c.made ? 1 : 0;
       await keepHorse(c.id, r, "Equibase result chart");
       out.horses += 1;
@@ -568,10 +643,11 @@ export function createRouter({ db, bcrypt, env = process.env, now = () => new Da
   router.post("/owners/results", wrap(async (req, res) => {
     const runs = (Array.isArray(req.body?.runs) ? req.body.runs : []).slice(0, 2000).map(cleanRun).filter(Boolean);
     const out = { runs: runs.length, with_owner: 0, owners_made: 0, horses: 0 };
+    const idx = await clientIndex();
     for (const r of runs) {
       if (!r.owner) continue;
       out.with_owner += 1;
-      const c = await breederClient(r.owner, req.mr.userId, OUR_OWNERS, "owner");
+      const c = await breederClient(r.owner, req.mr.userId, OUR_OWNERS, "owner", idx);
       out.owners_made += c.made ? 1 : 0;
       await keepHorse(c.id, r, "US result chart", "mr_owner_horses");
       out.horses += 1;

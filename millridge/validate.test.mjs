@@ -65,3 +65,12 @@ test("the sign-in limiter blocks after the limit and clears with time", () => {
   t = 1500;
   assert.equal(l.blocked("e:a"), false);
 });
+
+test("nameKey: one client however a source spells the name", async () => {
+  const { nameKey } = await import("./breeders.mjs");
+  assert.equal(nameKey("Alex G. Campbell, Jr. Thoroughbreds, LLC"), nameKey("Alex G Campbell Jr Thoroughbreds LLC"));
+  assert.equal(nameKey("Stolich, Ron"), nameKey("Ron Stolich"));
+  assert.equal(nameKey("Gainesway Thoroughbreds LTD."), "gainesway thoroughbreds");
+  assert.equal(nameKey("Claiborne Farm & Adele B. Dilschneider"), nameKey("Claiborne Farm and Adele B Dilschneider"));
+  assert.notEqual(nameKey("Three Chimneys Farm"), nameKey("Three Chimneys"));
+});

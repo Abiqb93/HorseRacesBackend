@@ -256,23 +256,34 @@ test("Our Owners: an owner named on a run joins the list with the horse kept; a 
   assert.ok(both.tags.includes("Our Breeders") && both.tags.includes("Our Owners"));
 });
 
-test("Our Owners: an owner named on a run joins the list with the horse kept; a rerun adds nothing; no action is made", { skip }, async () => {
-  const run = { horse: "Owned Runner", stallion: "Gun Runner", owner: "Example Owner Stable", breeder: null, race_date: "2026-09-01", track: "SAR",
-    track_name: "Saratoga", race_number: 4, finish: 2, field_size: 9 };
-  const tasksBefore = (await call("GET", "/tasks")).body.data.length;
-  const first = await call("POST", "/owners/results", { body: { runs: [run, { ...run, horse: "No Owner", owner: null }, { horse: "" }] } });
-  assert.deepEqual(first.body, { runs: 2, with_owner: 1, owners_made: 1, horses: 1 });
-  const again = await call("POST", "/owners/results", { body: { runs: [run] } });
-  assert.deepEqual(again.body, { runs: 1, with_owner: 1, owners_made: 0, horses: 1 });
-  const list = (await call("GET", "/owners")).body;
-  assert.equal(list.list, "Our Owners");
-  const o = list.data.find((c) => c.name === "Example Owner Stable");
-  assert.ok(o && o.segment === "owner" && o.tags.includes("Our Owners"));
-  assert.equal(o.horses.length, 1);
-  assert.equal((await call("GET", `/clients/${o.id}`)).body.owned[0].horse, "Owned Runner");
-  assert.equal((await call("GET", "/tasks")).body.data.length, tasksBefore);
-  // a breeder who also owns keeps both tags
-  await call("POST", "/owners/results", { body: { runs: [{ ...run, owner: "Example Breeder LLC" }] } });
-  const both = (await call("GET", "/owners")).body.data.find((c) => c.name === "Example Breeder LLC");
-  assert.ok(both.tags.includes("Our Breeders") && both.tags.includes("Our Owners"));
+test("clients one by name are made one: the lowest id kept with every horse, touch, task and tag; the sync then finds it", { skip }, async () => {
+  const run = { horse: "Merge Runner", stallion: "Gun Runner", race_date: "2026-11-02", track: "CD", track_name: "Churchill Downs", race_number: 3, finish: 2, field_size: 8 };
+  await call("POST", "/breeders/results", { body: { runs: [{ ...run, breeder: "Merge Farm, LLC" }], actions: false } });
+  const keep = (await call("GET", "/breeders")).body.data.find((c) => c.name === "Merge Farm, LLC");
+  // made by hand before the sync matched on the name key: a second client for the same farm, with a touch and a task
+  const other = (await call("POST", "/clients", { body: { name: "Merge Farm LLC", email: "office@mergefarm.test", notes: "Met at the sale" } })).body;
+  await call("POST", `/clients/${other.id}/interactions`, { body: { at: "2026-11-20", kind: "call", summary: "First call" } });
+  await call("POST", "/tasks", { body: { title: "Send the roster", client_id: other.id } });
+  await call("POST", "/owners/results", { body: { runs: [{ ...run, horse: "Merge Owned", owner: "Merge Farm LLC" }] } });
+  const dry = (await call("POST", "/clients/merge", { body: { dry: true } })).body;
+  const g = dry.data.find((x) => x.keep.id === keep.id);
+  assert.ok(dry.dry && g && g.merge.some((m) => m.id === other.id));
+  assert.ok((await call("GET", `/clients/${other.id}`)).status === 200, "a dry run changes nothing");
+  const done = (await call("POST", "/clients/merge", { body: {} })).body;
+  assert.ok(done.removed >= 1);
+  assert.equal((await call("GET", `/clients/${other.id}`)).status, 404);
+  const c = (await call("GET", `/clients/${keep.id}`)).body;
+  assert.equal(c.email, "office@mergefarm.test");
+  assert.equal(c.notes, "Met at the sale");
+  assert.ok(c.tags.includes("Our Breeders") && c.tags.includes("Our Owners"));
+  assert.equal(c.interactions.length, 1, "interactions");
+  assert.deepEqual(c.bred.map((h) => h.horse), ["Merge Runner"], "bred");
+  assert.deepEqual(c.owned.map((h) => h.horse), ["Merge Owned"]);
+  assert.ok((await call("GET", "/tasks")).body.data.some((t) => t.title === "Send the roster" && t.client_id === keep.id));
+  // a later chart spelling the name another way finds the same client
+  const again = (await call("POST", "/breeders/results", { body: { runs: [{ ...run, horse: "Merge Two", breeder: "MERGE FARM LLC." }], actions: false } })).body;
+  assert.equal(again.breeders_made, 0, "made");
+  assert.equal((await call("GET", "/clients", {})).body.data.filter((x) => /merge farm/i.test(x.name)).length, 1);
+  assert.equal((await call("POST", "/clients/merge", { body: { ids: [keep.id] } })).status, 400);
 });
+
