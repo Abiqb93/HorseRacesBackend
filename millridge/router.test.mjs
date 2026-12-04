@@ -255,3 +255,24 @@ test("Our Owners: an owner named on a run joins the list with the horse kept; a 
   const both = (await call("GET", "/owners")).body.data.find((c) => c.name === "Example Breeder LLC");
   assert.ok(both.tags.includes("Our Breeders") && both.tags.includes("Our Owners"));
 });
+
+test("Our Owners: an owner named on a run joins the list with the horse kept; a rerun adds nothing; no action is made", { skip }, async () => {
+  const run = { horse: "Owned Runner", stallion: "Gun Runner", owner: "Example Owner Stable", breeder: null, race_date: "2026-09-01", track: "SAR",
+    track_name: "Saratoga", race_number: 4, finish: 2, field_size: 9 };
+  const tasksBefore = (await call("GET", "/tasks")).body.data.length;
+  const first = await call("POST", "/owners/results", { body: { runs: [run, { ...run, horse: "No Owner", owner: null }, { horse: "" }] } });
+  assert.deepEqual(first.body, { runs: 2, with_owner: 1, owners_made: 1, horses: 1 });
+  const again = await call("POST", "/owners/results", { body: { runs: [run] } });
+  assert.deepEqual(again.body, { runs: 1, with_owner: 1, owners_made: 0, horses: 1 });
+  const list = (await call("GET", "/owners")).body;
+  assert.equal(list.list, "Our Owners");
+  const o = list.data.find((c) => c.name === "Example Owner Stable");
+  assert.ok(o && o.segment === "owner" && o.tags.includes("Our Owners"));
+  assert.equal(o.horses.length, 1);
+  assert.equal((await call("GET", `/clients/${o.id}`)).body.owned[0].horse, "Owned Runner");
+  assert.equal((await call("GET", "/tasks")).body.data.length, tasksBefore);
+  // a breeder who also owns keeps both tags
+  await call("POST", "/owners/results", { body: { runs: [{ ...run, owner: "Example Breeder LLC" }] } });
+  const both = (await call("GET", "/owners")).body.data.find((c) => c.name === "Example Breeder LLC");
+  assert.ok(both.tags.includes("Our Breeders") && both.tags.includes("Our Owners"));
+});
