@@ -12,7 +12,7 @@ import { createRouter as winchell } from "./router.mjs";
 
 const SPEC = process.env.MILLRIDGE_TEST_DB;
 const skip = !SPEC && "MILLRIDGE_TEST_DB not set";
-const TABLES = ["members", "sessions", "clients", "interactions", "deals", "campaigns", "campaign_clients", "content", "mares", "tasks", "meta", "breeder_horses"];
+const TABLES = ["members", "sessions", "clients", "interactions", "deals", "campaigns", "campaign_clients", "content", "mares", "tasks", "meta", "breeder_horses", "owner_horses"];
 let db, server, q, mr, wc;
 
 before(async () => {

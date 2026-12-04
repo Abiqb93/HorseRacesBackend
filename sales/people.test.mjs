@@ -54,3 +54,12 @@ test("lots page and sale table", () => {
   assert.equal(s.length, 2);
   assert.equal(s[0].gross, 100000);
 });
+
+test("a lot row names the horse and its dam where the house gives them", () => {
+  const l = { year: 2026, sale_name: "Keeneland November", sale_key: "KEE-NOV", sale_type: "breeding", lot: "851", horse: "Example Mare", sire: "Street Sense",
+    dam: "Example Dam", sex: "filly", foaling_year: 2021, vendor: "V", buyer: "Winchell Thoroughbreds LLC", status: "sold", price: 500000, currency: "USD", region: "US" };
+  const r = lotPage([l], { region: "US" }).rows[0];
+  assert.equal(r.horse, "Example Mare");
+  assert.equal(r.dam, "Example Dam");
+  assert.equal(lotPage([{ ...l, horse: undefined, dam: undefined }], { region: "US" }).rows[0].horse, null);
+});
