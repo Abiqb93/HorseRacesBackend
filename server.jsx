@@ -29,9 +29,9 @@ const allowedOrigins = [
   // YULONG_ORIGINS adds others where set.
   'https://yulong-racing-analytics.netlify.app',
   ...String(process.env.YULONG_ORIGINS || '').split(',').map((s) => s.trim()).filter(Boolean),
-  // Winchell Analytics (winchell/router.mjs) on Netlify, under the site name it will be deployed as;
+  // Winchell Analytics (winchell/router.mjs) on Netlify (the winchellanalytics project, linked 4 Dec 2026);
   // WINCHELL_ORIGINS adds others (a custom domain) where set.
-  'https://winchell-racing-analytics.netlify.app',
+  'https://winchellanalytics.netlify.app',
   ...String(process.env.WINCHELL_ORIGINS || '').split(',').map((s) => s.trim()).filter(Boolean),
 ];
 
@@ -61,7 +61,7 @@ app.use(cors({
   origin: (origin, callback) => {
     // Allow requests with no origin (like mobile apps or Postman) or from allowed origins
     // and the Mill Ridge and Winchell sites' Netlify deploy previews (deploy-preview-N--mill-ridge-analytics.netlify.app)
-    if (!origin || allowedOrigins.includes(origin) || /^https:\/\/[a-z0-9-]+--(mill-ridge-analytics|winchell-racing-analytics)\.netlify\.app$/.test(origin)) {
+    if (!origin || allowedOrigins.includes(origin) || /^https:\/\/[a-z0-9-]+--(mill-ridge-analytics|winchellanalytics)\.netlify\.app$/.test(origin)) {
       callback(null, true);
     } else {
       callback(new Error('Not allowed by CORS'));
