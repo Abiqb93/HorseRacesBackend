@@ -226,6 +226,34 @@ test("Our Breeders: a winner's breeder becomes a client on the list with one act
   assert.equal(page.name, "Second Farm");
   assert.equal(page.bred[0].horse, "Priya");
   assert.equal((await call("POST", "/actions", { body: { title: "" } })).status, 400);
+  // actions: false keeps the breeder and the horse and makes no action
+  const quiet = { ...win, horse: "Quiet Winner", breeder: "Quiet Farm", race_number: 9 };
+  const q1 = await call("POST", "/breeders/results", { body: { runs: [quiet], actions: false } });
+  assert.deepEqual(q1.body, { runs: 1, with_breeder: 1, breeders_made: 1, horses: 1, actions_made: 0 });
+  const qf = (await call("GET", "/breeders")).body.data.find((c) => c.name === "Quiet Farm");
+  assert.equal(qf.horses[0].horse, "Quiet Winner");
+  assert.equal((await call("GET", "/tasks")).body.data.filter((t) => t.client_id === qf.id).length, 0);
+});
+
+test("Our Owners: an owner named on a run joins the list with the horse kept; a rerun adds nothing; no action is made", { skip }, async () => {
+  const run = { horse: "Owned Runner", stallion: "Gun Runner", owner: "Example Owner Stable", breeder: null, race_date: "2026-09-01", track: "SAR",
+    track_name: "Saratoga", race_number: 4, finish: 2, field_size: 9 };
+  const tasksBefore = (await call("GET", "/tasks")).body.data.length;
+  const first = await call("POST", "/owners/results", { body: { runs: [run, { ...run, horse: "No Owner", owner: null }, { horse: "" }] } });
+  assert.deepEqual(first.body, { runs: 2, with_owner: 1, owners_made: 1, horses: 1 });
+  const again = await call("POST", "/owners/results", { body: { runs: [run] } });
+  assert.deepEqual(again.body, { runs: 1, with_owner: 1, owners_made: 0, horses: 1 });
+  const list = (await call("GET", "/owners")).body;
+  assert.equal(list.list, "Our Owners");
+  const o = list.data.find((c) => c.name === "Example Owner Stable");
+  assert.ok(o && o.segment === "owner" && o.tags.includes("Our Owners"));
+  assert.equal(o.horses.length, 1);
+  assert.equal((await call("GET", `/clients/${o.id}`)).body.owned[0].horse, "Owned Runner");
+  assert.equal((await call("GET", "/tasks")).body.data.length, tasksBefore);
+  // a breeder who also owns keeps both tags
+  await call("POST", "/owners/results", { body: { runs: [{ ...run, owner: "Example Breeder LLC" }] } });
+  const both = (await call("GET", "/owners")).body.data.find((c) => c.name === "Example Breeder LLC");
+  assert.ok(both.tags.includes("Our Breeders") && both.tags.includes("Our Owners"));
 });
 
 test("Our Owners: an owner named on a run joins the list with the horse kept; a rerun adds nothing; no action is made", { skip }, async () => {
