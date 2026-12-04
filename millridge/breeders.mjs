@@ -42,3 +42,18 @@ export function winTitle(r) {
 export function hasTag(tags, tag = OUR_BREEDERS) {
   return Array.isArray(tags) && tags.some((t) => String(t).toLowerCase() === tag.toLowerCase());
 }
+
+// One client, however a source spells the name (Winchell, 4 December 2026: "merge clients based on name matching"):
+// case, punctuation, "&" or "and", a bracketed note, a legal suffix (LLC, Inc., Ltd., Corp., ...), a leading "The" and
+// "Last, First" do not make a different client. "Alex G. Campbell, Jr. Thoroughbreds, LLC" = "Alex G Campbell Jr Thoroughbreds LLC".
+const SUFFIX = /\b(llc|l l c|inc|incorporated|ltd|limited|lp|llp|corp|corporation|co|company|the)\b/g;
+export function nameKey(name) {
+  let n = String(name ?? "").toLowerCase().replace(/&/g, " and ").replace(/\([^)]*\)/g, " ");
+  const comma = n.indexOf(",");
+  if (comma > 0) {
+    const [a, b] = [n.slice(0, comma), n.slice(comma + 1)];
+    // "Stolich, Ron" is Ron Stolich; "Smith, Jr." and "Farm, LLC" are not a reversed name
+    if (!/\b(llc|inc|ltd|lp|corp|co|jr|sr|ii|iii|iv|dvm|md)\b/.test(b) && a.trim().split(/\s+/).length === 1 && b.trim().split(/\s+/).length <= 2) n = `${b} ${a}`;
+  }
+  return n.replace(/[^a-z0-9 ]/g, " ").replace(SUFFIX, " ").split(/\s+/).filter(Boolean).join(" ");
+}
