@@ -1113,6 +1113,25 @@ app.get('/api/horse-sales', async (req, res) => {
 });
 
 // =======================================================
+// Timeform horse name search (results/timeformFind.mjs): identity, trainer and owner by name prefix and foaling
+// year, through SPORTS_API. Read-only, cached and rate limited.
+// GET /api/timeform/find-horses?prefix=AB&year=2019
+// =======================================================
+let timeformFindHandler = null;
+app.get('/api/timeform/find-horses', async (req, res) => {
+  try {
+    if (!timeformFindHandler) {
+      const { createFindHorses } = await import('./results/timeformFind.mjs');
+      timeformFindHandler = createFindHorses();
+    }
+    return timeformFindHandler(req, res);
+  } catch (err) {
+    console.error('[timeform find-horses] failed to load:', err.message);
+    return res.status(500).json({ error: 'Server error' });
+  }
+});
+
+// =======================================================
 // ML FUTURE OUTLOOK PREDICTIONS
 // Proxies live CatBoost predictions from the separate Railway
 // FastAPI service so the React frontend only talks to this API.
