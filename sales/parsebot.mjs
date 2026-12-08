@@ -187,6 +187,17 @@ export function parseSale(data, { today = new Date().toISOString().slice(0, 10) 
 
 const pause = (ms) => (ms > 0 ? new Promise((r) => setTimeout(r, ms)) : Promise.resolve());
 
+/** Credits this feed has spent since the server started, and the account's balance last seen (parse.bot audit,
+ *  8 December 2026: the server's sales feeds were the one spend nothing logged). */
+export const credits = { spent: 0, calls: 0, remaining: null };
+function tally(res) {
+  credits.calls += 1;
+  const charged = Number(res.headers?.get?.("x-credits-charged"));
+  const left = Number(res.headers?.get?.("x-credits-remaining"));
+  if (Number.isFinite(charged)) credits.spent += charged;
+  if (Number.isFinite(left) && res.headers.get("x-credits-remaining") !== null) credits.remaining = left;
+}
+
 /** One parse.bot call, with the retries its 502s need. The key travels in a header, never the URL. */
 async function call(endpoint, params, { fetchImpl = fetch, tries = 3 } = {}) {
   const key = process.env.PARSE_API_KEY;
@@ -198,6 +209,7 @@ async function call(endpoint, params, { fetchImpl = fetch, tries = 3 } = {}) {
     try {
       const res = await fetchImpl(url, { headers: { "X-API-Key": key }, signal: AbortSignal.timeout(300_000) });
       const text = await res.text();
+      tally(res);
       if (res.status === 401 || res.status === 403) throw Object.assign(new Error(`parse.bot ${endpoint}: HTTP ${res.status} (is PARSE_API_KEY a key for this scraper's account?)`), { final: true });
       if (!res.ok || text.startsWith("error code:")) throw new Error(`parse.bot ${endpoint}: HTTP ${res.status}`);
       const body = JSON.parse(text);
