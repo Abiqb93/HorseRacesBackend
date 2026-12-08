@@ -288,9 +288,11 @@ test("a house read through its feed: sales found by year, held ones skipped, the
       },
     },
   };
+  let readThisWeek = [];
   const sql = [];
   const runQuery = async (q, params) => {
     sql.push([q, params]);
+    if (/FROM sale_imports WHERE source/.test(q) && /at >= \?/.test(q)) return readThisWeek;
     if (/FROM sale_imports WHERE source/.test(q)) return [{ sale_label: "F-S1" }];
     if (/^DELETE/.test(q.trim())) return { affectedRows: 3 };
     return [];
@@ -314,6 +316,12 @@ test("a house read through its feed: sales found by year, held ones skipped, the
   fetched.length = 0;
   await svc.refreshHouse("fake", { years: [2025], now: new Date("2025-01-20T12:00:00Z") });
   assert.deepEqual(fetched, ["S1"], "January's sale is read in January; June's waits");
+
+  // a sale read within the week, with nothing left to go through the ring, waits for the next week
+  fetched.length = 0;
+  readThisWeek = [{ sale_label: "F-S1" }];
+  await svc.refreshHouse("fake", { years: [2025], now: new Date("2025-01-20T12:00:00Z") });
+  assert.deepEqual(fetched, [], "a settled sale read this week is not paid for again");
 });
 
 test("one horse, once: a workbook's lot gives way to the house's reading of the same horse", () => {

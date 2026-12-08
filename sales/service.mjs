@@ -751,6 +751,7 @@ export function createSalesService({ runQuery, log = console, fetchImpl = fetch,
    * appears weeks before), and any with lots still to go through the ring.
    * Live: only those with lots still to go through the ring.
    */
+  const SETTLED_DAYS = 7;
   async function refreshHouse(house, { years = [new Date().getFullYear()], live = false, now = new Date() } = {}) {
     const feed = feeds[house];
     const pending = !feed.idOf ? [] : (
@@ -761,12 +762,23 @@ export function createSalesService({ runQuery, log = console, fetchImpl = fetch,
     ).map((r) => feed.idOf(r.sale_label));
     if (live && !feed.idOf) return [];
     const entries = new Map(pending.map((id) => [id, { id }]));
+    // A sale already read with nothing left to go through the ring is read again at most every SETTLED_DAYS, not
+    // every day while it is within a month of today (parse.bot audit, 8 December 2026: each read is a paid call).
+    const recent = new Set();
+    if (!live && feed.idOf) {
+      const since = new Date(now.getTime() - SETTLED_DAYS * 86400000);
+      for (const r of await runQuery(
+        `SELECT DISTINCT sale_label FROM ${IMPORTS_TABLE} WHERE source = ? AND error IS NULL AND lots > 0 AND at >= ?`,
+        [house, since],
+      )) recent.add(String(feed.idOf(r.sale_label)));
+    }
     if (!live) {
       const monthNo = (m) => (/^\d{4}-\d{2}/.test(String(m)) ? Number(m.slice(0, 4)) * 12 + Number(m.slice(5, 7)) : null);
       const here = now.getFullYear() * 12 + now.getMonth() + 1;
       for (const y of years) {
         for (const e of await feed.mod.discover({ year: y, fetchImpl })) {
           const m = monthNo(e.month);
+          if (recent.has(String(e.id)) && !pending.map(String).includes(String(e.id))) continue;
           if (m === null || Math.abs(m - here) <= 1) entries.set(String(e.id), e);
           else if (entries.has(String(e.id))) entries.set(String(e.id), e);
         }

@@ -11579,6 +11579,12 @@ setTimeout(async () => {
   }
 }, 10 * 60_000);
 
+// parse.bot credits the sales feeds have spent since the server started, and the balance last seen.
+async function logParseCredits(run) {
+  const [{ credits: rp }, { credits: bh }] = await Promise.all([import("./sales/parsebot.mjs"), import("./sales/bloodhorse.mjs")]);
+  console.log(`[sales] ${run} parse.bot credits since start: Racing Post ${rp.spent} in ${rp.calls} calls, BloodHorse ${bh.spent} in ${bh.calls} calls; balance ${rp.remaining ?? bh.remaining ?? "not reported"}`);
+}
+
 // The house's results kept current: every sale of the year read again at
 // 04:20, and every two hours through the day the sales still being sold.
 {
@@ -11596,6 +11602,7 @@ setTimeout(async () => {
         out.push(...(await svc.refreshHouse(house, { years }).catch((err) => [{ house, error: err.message }])));
       }
       console.log("[sales] daily:", JSON.stringify(out.filter((r) => r.lots || r.error)));
+      await logParseCredits("daily");
     } catch (err) {
       console.error("[sales] daily refresh failed:", err.message);
     }
@@ -11611,6 +11618,7 @@ setTimeout(async () => {
         out.push(...(await svc.refreshHouse(house, { years, live: true }).catch((err) => [{ house, error: err.message }])));
       }
       if (out.length) console.log("[sales] live:", JSON.stringify(out));
+      await logParseCredits("live");
     } catch (err) {
       console.error("[sales] live refresh failed:", err.message);
     }
