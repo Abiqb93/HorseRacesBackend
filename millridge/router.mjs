@@ -22,6 +22,7 @@ import { ADDED_COLUMNS, TABLES } from "./schema.mjs";
 import { OUR_BREEDERS, OUR_OWNERS, cleanRun, hasTag, nameKey, winKey, winTitle } from "./breeders.mjs";
 import { ENUMS, SCHEMAS, STAGE_PROBABILITY, validate } from "./validate.mjs";
 import { forecast, probabilityOf } from "./forecast.mjs";
+import { KINDS, checkRecord, recordOut } from "./records.mjs";
 import { EXAMPLES } from "./examples.mjs";
 import { SESSION_HOURS, bearer, hashToken, makeLimiter, memberSet, newToken } from "./auth.mjs";
 
@@ -663,6 +664,35 @@ export function createRouter({ db, bcrypt, env = process.env, now = () => new Da
     const by = new Map();
     for (const h of horses) by.set(h.client_id, [...(by.get(h.client_id) ?? []), parseRow(h)]);
     res.json({ list: OUR_OWNERS, data: clients.map(parseRow).filter((c) => hasTag(c.tags, OUR_OWNERS)).map((c) => ({ ...c, horses: by.get(c.id) ?? [] })) });
+  }));
+
+  /* ------------------------------------------- the team's record of a horse */
+
+  router.get("/records/:kind", wrap(async (req, res) => {
+    if (!KINDS[req.params.kind]) return res.status(400).json({ error: "Unknown kind." });
+    const rows = await q("SELECT * FROM mr_horse_records WHERE kind = ? ORDER BY horse_key LIMIT 5000", [req.params.kind]);
+    res.json({ data: rows.map(recordOut) });
+  }));
+  router.get("/records/:kind/:key", wrap(async (req, res) => {
+    const [row] = await q("SELECT * FROM mr_horse_records WHERE kind = ? AND horse_key = ?", [req.params.kind, String(req.params.key).slice(0, 120)]);
+    res.json({ data: recordOut(row) });
+  }));
+  router.put("/records/:kind/:key", wrap(async (req, res) => {
+    const key = String(req.params.key).slice(0, 120);
+    const { value, errors } = checkRecord(req.params.kind, req.body ?? {});
+    if (errors.length) return res.status(400).json({ errors });
+    const t = sqlTime(now());
+    await q(`INSERT INTO mr_horse_records (kind, horse_key, name, status, own_share, partners, notes, updated_at, updated_by)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON DUPLICATE KEY UPDATE name = VALUES(name), status = VALUES(status), own_share = VALUES(own_share), partners = VALUES(partners),
+        notes = VALUES(notes), updated_at = VALUES(updated_at), updated_by = VALUES(updated_by)`,
+    [req.params.kind, key, value.name, value.status, value.own_share, JSON.stringify(value.partners), value.notes, t, req.mr.userId]);
+    const [row] = await q("SELECT * FROM mr_horse_records WHERE kind = ? AND horse_key = ?", [req.params.kind, key]);
+    res.json({ data: recordOut(row) });
+  }));
+  router.delete("/records/:kind/:key", wrap(async (req, res) => {
+    const r = await q("DELETE FROM mr_horse_records WHERE kind = ? AND horse_key = ?", [req.params.kind, String(req.params.key).slice(0, 120)]);
+    res.status(r.affectedRows ? 200 : 404).json(r.affectedRows ? { ok: true } : { error: "Not found." });
   }));
 
   /* ------------------------------------------------- forecast and dashboard */

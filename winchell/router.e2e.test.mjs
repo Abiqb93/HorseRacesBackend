@@ -12,7 +12,7 @@ import { createRouter as winchell } from "./router.mjs";
 
 const SPEC = process.env.MILLRIDGE_TEST_DB;
 const skip = !SPEC && "MILLRIDGE_TEST_DB not set";
-const TABLES = ["members", "sessions", "clients", "interactions", "deals", "campaigns", "campaign_clients", "content", "mares", "tasks", "meta", "breeder_horses", "owner_horses"];
+const TABLES = ["members", "sessions", "clients", "interactions", "deals", "campaigns", "campaign_clients", "content", "mares", "tasks", "meta", "breeder_horses", "owner_horses", "horse_records"];
 let db, server, q, mr, wc;
 
 before(async () => {
@@ -82,4 +82,22 @@ test("the Winchell team signs in to Winchell only", { skip }, async () => {
   assert.equal((await wc("POST", "/login", { body: { email: "m@example.test", password: "right-password" } })).status, 403);
   // a Winchell token is no Mill Ridge session
   assert.equal((await mr("GET", "/clients", { token: w.body.token })).status, 401);
+});
+
+test("the team's record of a horse: partners and shares, kept on Winchell's table only", { skip }, async () => {
+  const put = await wc("PUT", "/records/horse/tiztastic", {
+    body: { name: "Tiztastic", status: "owned", own_share: 50, partners: [{ name: "Mrs. John Magnier", share: 25 }, { name: "Derrick Smith", share: 25 }], notes: "As agreed" },
+  });
+  assert.equal(put.status, 200, JSON.stringify(put.body));
+  assert.equal(put.body.data.own_share, 50);
+  assert.equal(put.body.data.partners.length, 2);
+  assert.equal((await wc("GET", "/records/horse/tiztastic")).body.data.partners[1].name, "Derrick Smith");
+  assert.equal((await mr("GET", "/records/horse/tiztastic")).body.data, null);
+  assert.equal((await wc("GET", "/records/horse")).body.data.length, 1);
+  const over = await wc("PUT", "/records/horse/tiztastic", { body: { own_share: 80, partners: [{ name: "A", share: 30 }] } });
+  assert.equal(over.status, 400);
+  assert.equal((await wc("PUT", "/records/mare/some-mare", { body: { status: "owned" } })).status, 400);
+  assert.equal((await wc("PUT", "/records/mare/some-mare", { body: { status: "retired" } })).status, 200);
+  assert.equal((await wc("GET", "/records/mare")).body.data[0].status, "retired");
+  assert.equal((await wc("DELETE", "/records/mare/some-mare")).status, 200);
 });
