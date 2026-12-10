@@ -107,6 +107,15 @@ export const TABLES = [
     finish SMALLINT, field_size SMALLINT, speed_figure SMALLINT, source VARCHAR(60), created_at DATETIME NOT NULL,
     PRIMARY KEY (client_id, horse, race_date, race_number), KEY idx_mr_oh_horse (horse)
   )`,
+  // The team's own word on a horse or a mare (10 Dec 2026, Winchell: "add a section to maintain a part on the horse profile of %
+  // ownership and partners"; "a "Historic Mares" or Archive section"): its status now (a horse owned, sold, retired; a mare in
+  // the band, retired, moved on), the farm's share, the partners with theirs, notes. Keyed by the site's id for it.
+  `CREATE TABLE IF NOT EXISTS mr_horse_records (
+    kind VARCHAR(10) NOT NULL, horse_key VARCHAR(120) NOT NULL, name VARCHAR(120),
+    status VARCHAR(20), own_share DECIMAL(6,3), partners TEXT, notes TEXT,
+    updated_at DATETIME NOT NULL, updated_by VARCHAR(64) NOT NULL,
+    PRIMARY KEY (kind, horse_key)
+  )`,
   // The Mill Ridge team: who may sign in, and who may manage the team and delete clients.
   `CREATE TABLE IF NOT EXISTS mr_members (
     user_id VARCHAR(64) PRIMARY KEY, role VARCHAR(10) NOT NULL DEFAULT 'member',
