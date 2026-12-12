@@ -30,6 +30,14 @@
  *    sex differs between its two lots (a colt may be a gelding later).
  *  - A stage whose sales are not all over is marked incomplete and left out
  *    of the returns.
+ *
+ * Yearling to two-year-old (yearlingPinhookCohort, 12 December 2026: "build
+ * the 2yo match"): a yearling bought at a yearling sale and offered again at
+ * a breeze-up or ready-to-run sale, on the same dam, foaling year and sire.
+ * In Australia and New Zealand the yearling sales (January to April) and the
+ * two-year-old sales (September to November) fall in the same calendar year,
+ * so the match is on the foaling year and the sale coming after the buy, not
+ * on the sale year.
  */
 import { KINDS, median, damRecord } from "./metrics.mjs";
 import { foaledOf } from "./runners.mjs";
@@ -195,6 +203,153 @@ export function pinhookCohort(lots, { region = "EU", from = 2015, to = 9999, fee
   return { region, from, to, rows, skipped };
 }
 
+const SOUTH = new Set(["AUS", "NZ"]);
+/** A lot's sale month as YYYY-MM, else its year's January (the order of two lots in one year then falls to the kind). */
+const monthOf = (l) => (/^\d{4}-\d{2}/.test(String(l.sale_month ?? "")) ? String(l.sale_month).slice(0, 7) : `${l.year}-00`);
+/** Whether a 2yo lot came after a yearling lot: a later month, or the same year where either month is not held. */
+const cameAfter = (l, buy) => {
+  const a = monthOf(l);
+  const b = monthOf(buy);
+  return a > b || (a.slice(0, 4) === b.slice(0, 4) && (a.endsWith("-00") || b.endsWith("-00")));
+};
+
+/**
+ * The source a lot is taken from where one horse is held more than once at one sale (Karaka from 2022 is held from
+ * NZB's own workbook, from parse.bot and from BloodHorse, at three prices): the sale house first, then its workbook,
+ * then parse.bot, then BloodHorse, which prints US dollars.
+ */
+const SOURCE_RANK = { "aus-nz-master": 1, parsebot: 2, bloodhorse: 3 };
+const rankOf = (l) => SOURCE_RANK[l.source] ?? 0;
+/**
+ * One lot per horse per sale: lots of one kind, region, year and lot number held by more than one source are taken
+ * from the best source alone. Two lots of one source keep both (a horse can be lot 100 of Book 1 and of Book 2).
+ */
+export function oneLotPerHorse(lots) {
+  const by = new Map();
+  for (const l of lots) {
+    const k = `${l.sale_type}|${l.region}|${l.year}|${l.lot ?? `${l.sale_key}|${l.price}`}`;
+    (by.get(k) ?? by.set(k, []).get(k)).push(l);
+  }
+  const out = [];
+  for (const list of by.values()) {
+    const best = Math.min(...list.map(rankOf));
+    out.push(...(new Set(list.map((l) => l.source)).size > 1 ? list.filter((l) => rankOf(l) === best) : list));
+  }
+  return out;
+}
+
+/**
+ * Whether the two-year-old sales of a foaling year are over: in Europe by the
+ * end of June of the year the horse turns two, in Australia and New Zealand by
+ * the end of November of the year after that (the southern year starts on 1
+ * August, so a horse foaled in October 2024 breezes in October 2026).
+ */
+export function twoyoComplete(foaled, region, today = new Date()) {
+  const south = SOUTH.has(region);
+  const year = foaled + 2;
+  const nowYear = today.getUTCFullYear();
+  const month = today.getUTCMonth() + 1;
+  if (year < nowYear) return true;
+  if (year > nowYear) return false;
+  return south ? month >= 12 : month >= 7;
+}
+
+/**
+ * The yearling-to-two-year-old cohort: one row per yearling offered at a
+ * yearling sale of `region` whose sale year is from `from` to `to`, with what
+ * became of it at the two-year-old sales. The resale is a 2yo lot of the same
+ * dam, foaling year and sire sold after the yearling lot (any region, so a
+ * Karaka yearling breezed at Ready2Race is followed). The rules of the foal
+ * cohort hold: a buy-back is not a purchase, two yearling lots of one dam,
+ * year and sire in one sale are ambiguous, a colt resold as a filly is
+ * another horse, and returns are gross in sterling.
+ */
+export function yearlingPinhookCohort(lots, { region = "AUS", from = 2015, to = 9999, sireMedians = new Map(), marketMedians = new Map(), today = new Date() } = {}) {
+  const groups = new Map();
+  const byDam = new Map();
+  const skipped = { noDam: 0, noSire: 0, noYear: 0 };
+  let yearFixed = 0;
+  for (const l of lots) {
+    if (!KINDS.includes(l.sale_type) || l.sale_type === "hit") continue;
+    const isBuy = l.sale_type === "yearling" && l.region === region;
+    if (!l.dam_key) { if (isBuy) skipped.noDam += 1; continue; }
+    (byDam.get(l.dam_key) ?? byDam.set(l.dam_key, []).get(l.dam_key)).push(l);
+    // a yearling at a southern sale (January to May) was foaled two calendar years before it; parse.bot's Karaka
+    // 2024 lots print the year after, which would part them from their own breeze-up
+    let foaled = foaledOf(l);
+    if (l.sale_type === "yearling" && SOUTH.has(l.region) && foaled && foaled !== l.year - 2) { foaled = l.year - 2; yearFixed += 1; }
+    if (!foaled) { if (isBuy) skipped.noYear += 1; continue; }
+    if (!l.sire_key) { if (isBuy) skipped.noSire += 1; continue; }
+    const k = `${l.dam_key}|${foaled}|${l.sire_key}`;
+    (groups.get(k) ?? groups.set(k, { damKey: l.dam_key, foaled, sireKey: l.sire_key, lots: [] }).get(k)).lots.push(l);
+  }
+
+  const rows = [];
+  for (const g of groups.values()) {
+    g.lots = oneLotPerHorse(g.lots);
+    const buyLots = g.lots.filter((l) => l.sale_type === "yearling" && l.region === region && l.year >= from && l.year <= to);
+    if (!buyLots.length) continue;
+    const flags = [];
+    const perSale = new Map();
+    for (const l of buyLots) perSale.set(`${l.sale_key}|${l.year}`, (perSale.get(`${l.sale_key}|${l.year}`) ?? 0) + 1);
+    if ([...perSale.values()].some((n) => n > 1)) flags.push("ambiguous");
+    // Offered at two yearling sales (Book 1 passed in, then Book 2): the one it sold at is the buy, else the last offered
+    const ordered = [...buyLots].sort((a, b) => monthOf(a).localeCompare(monthOf(b)));
+    const soldBuy = ordered.filter(SOLD);
+    if (soldBuy.length > 1) flags.push("yearling_sold_twice");
+    const buy = soldBuy[0] ?? [...ordered].reverse().find((l) => !["withdrawn", "catalogued"].includes(l.status)) ?? ordered.at(-1);
+    const bought = SOLD(buy);
+    const privateBuy = buy.status === "sold_private" || (buy.status === "sold" && !bought);
+
+    const at = g.lots.filter((l) => l.sale_type === "2yo" && cameAfter(l, buy));
+    const o = outcomeAt(at);
+    if (o.lot && sexConflict(buy.sex, o.lot.sex)) flags.push("sex_2yo");
+    const leg = legOf(o.lot);
+    const multiple = bought && leg?.priceGbp ? round(leg.priceGbp / Number(buy.price_gbp), 3) : null;
+    const buyMarket = marketMedians.get(`yearling|${region}|${buy.year}`);
+    const stageMarket = o.lot ? marketMedians.get(`2yo|${o.lot.region}|${o.lot.year}`) : null;
+    const marketMultiple = buyMarket && stageMarket ? stageMarket / buyMarket : null;
+    const twoyo = {
+      outcome: o.outcome,
+      lots: o.lots,
+      ...leg,
+      multiple,
+      grossGbp: multiple !== null ? Math.round(leg.priceGbp - Number(buy.price_gbp)) : null,
+      marketMultiple: round(marketMultiple, 3),
+      vsMarket: multiple !== null && marketMultiple ? round(multiple / marketMultiple, 3) : null,
+      complete: twoyoComplete(g.foaled, region, today),
+      viaYearling: false,
+    };
+
+    // the mare's record before this yearling was sold: her earlier produce only
+    const prior = (byDam.get(g.damKey) ?? []).filter((l) => monthOf(l) < monthOf(buy));
+    const dr = prior.length ? damRecord(prior, g.damKey, { sireMedians }) : null;
+
+    rows.push({
+      start: "yearling",
+      damKey: g.damKey,
+      dam: buy.dam ?? null,
+      sireKey: g.sireKey,
+      sire: buy.sire ?? null,
+      foaled: g.foaled,
+      sex: buy.sex ?? null,
+      buy: legOf(buy),
+      foal: null,
+      bought,
+      privateFoal: privateBuy,
+      band: bought ? bandOf(Number(buy.price_gbp)) : null,
+      damPrior: dr ? { index: dr.index, basis: dr.basis, sold: dr.sold, lots: dr.lots.length } : { index: null, basis: 0, sold: 0, lots: 0 },
+      twoyo,
+      flags,
+    });
+  }
+  rows.sort((a, b) => a.buy.year - b.buy.year || String(a.buy.saleKey).localeCompare(String(b.buy.saleKey)) || String(a.buy.lot).localeCompare(String(b.buy.lot), undefined, { numeric: true }));
+  return { region, start: "yearling", from, to, rows, skipped, yearFixed };
+}
+
+/** The lot a row was bought at: the foal, or the yearling where the cohort starts at the yearling sales. */
+const buyOf = (row) => row.buy ?? row.foal;
+
 /** The stage of a row a return is read from: `yearling` or `2yo`. */
 const legFor = (row, to) => (to === "2yo" ? row.twoyo : row.yearling);
 
@@ -215,7 +370,7 @@ export function returnsOf(rows, to = "yearling") {
   const multiples = resold.map((r) => legFor(r, to).multiple);
   const gross = resold.map((r) => legFor(r, to).grossGbp);
   const vsMarket = resold.map((r) => legFor(r, to).vsMarket).filter((v) => v !== null);
-  const spent = kept.reduce((a, r) => a + Number(r.foal.priceGbp), 0);
+  const spent = kept.reduce((a, r) => a + Number(buyOf(r).priceGbp), 0);
   return {
     bought: kept.length,
     ...by,
@@ -227,18 +382,18 @@ export function returnsOf(rows, to = "yearling") {
     medianGrossGbp: round(median(gross)),
     meanGrossGbp: round(mean(gross)),
     medianVsMarket: round(median(vsMarket), 2),
-    medianFoalGbp: round(median(kept.map((r) => Number(r.foal.priceGbp)))),
+    medianFoalGbp: round(median(kept.map((r) => Number(buyOf(r).priceGbp)))),
     spentGbp: Math.round(spent),
   };
 }
 
 const GROUPS = {
-  year: (r) => r.foal.year,
+  year: (r) => buyOf(r).year,
   sire: (r) => r.sireKey,
-  sale: (r) => r.foal.saleKey,
+  sale: (r) => buyOf(r).saleKey,
   band: (r) => r.band,
   sex: (r) => (SEXES[r.sex] === "m" ? "colt" : SEXES[r.sex] === "f" ? "filly" : null),
-  pinhooker: (r) => r.foal.buyer,
+  pinhooker: (r) => buyOf(r).buyer,
   resale: (r, to) => (legFor(r, to).outcome === "resold" ? legFor(r, to).saleKey : null),
 };
 export const GROUP_BY = Object.keys(GROUPS);
@@ -256,7 +411,7 @@ export function pinhookTable(cohort, { to = "yearling", by = "year", minBought =
   const rows = [];
   for (const [k, list] of groups) {
     const ret = returnsOf(list, to);
-    if (ret.bought >= minBought) rows.push({ key: k, sire: by === "sire" ? list[0].sire : undefined, sale: by === "sale" || by === "resale" ? (by === "sale" ? list[0].foal.sale : legFor(list[0], to).sale) : undefined, ...ret });
+    if (ret.bought >= minBought) rows.push({ key: k, sire: by === "sire" ? list[0].sire : undefined, sale: by === "sale" || by === "resale" ? (by === "sale" ? buyOf(list[0]).sale : legFor(list[0], to).sale) : undefined, ...ret });
   }
   rows.sort((a, b) => (by === "year" ? Number(a.key) - Number(b.key) : by === "band" ? parseInt(a.key, 10) - parseInt(b.key, 10) : b.bought - a.bought));
   const flagged = cohort.rows.filter((r) => r.flags.length).length;
@@ -268,12 +423,13 @@ export function pinhookTable(cohort, { to = "yearling", by = "year", minBought =
     total: returnsOf(cohort.rows, to),
     offered: cohort.rows.length,
     bought: cohort.rows.filter((r) => r.bought).length,
+    start: cohort.start ?? "foal",
     privateFoals: cohort.rows.filter((r) => r.privateFoal).length,
     flagged,
     skipped: cohort.skipped,
     rows,
-    basis: "Gross: resale price against foal price, in sterling at each sale's date. No keep, preparation, entry or commission cost is included.",
+    basis: `Gross: resale price against ${cohort.start === "yearling" ? "yearling" : "foal"} price, in sterling at each sale's date. No keep, preparation, entry or commission cost is included.`,
   };
 }
 
-export default { STAGES, BANDS, OUTCOMES, GROUP_BY, bandOf, stageComplete, pinhookCohort, counts, returnsOf, pinhookTable };
+export default { STAGES, BANDS, OUTCOMES, GROUP_BY, bandOf, stageComplete, twoyoComplete, pinhookCohort, yearlingPinhookCohort, counts, returnsOf, pinhookTable };

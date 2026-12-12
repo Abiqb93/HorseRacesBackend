@@ -11275,9 +11275,11 @@ app.get("/api/sales/breeding", async (req, res) => {
  * one sire's foals.
  */
 const pinhookTo = (v) => (String(v) === "2yo" ? "2yo" : "yearling");
+// where the cohort starts: a foal sale (the default) or a yearling sale, followed to the two-year-old sales
+const pinhookStart = (v) => (String(v) === "yearling" ? "yearling" : "foal");
 app.get("/api/sales/pinhook", async (req, res) => {
   try {
-    res.json(await (await sales()).pinhook({ region: salesRegion(req.query.region) ?? "EU", to: pinhookTo(req.query.to), by: String(req.query.by ?? "year"), minBought: Math.max(1, Number(req.query.minBought) || 1) }));
+    res.json(await (await sales()).pinhook({ region: salesRegion(req.query.region) ?? "EU", to: pinhookTo(req.query.to), by: String(req.query.by ?? "year"), minBought: Math.max(1, Number(req.query.minBought) || 1), start: pinhookStart(req.query.start) }));
   } catch (err) {
     salesError(res, "sales pinhook", err);
   }
@@ -11292,6 +11294,7 @@ app.get("/api/sales/pinhook/cohort", async (req, res) => {
         to: Number(req.query.to) || 9999,
         page: Math.max(1, Number(req.query.page) || 1),
         limit: Math.min(10000, Math.max(1, Number(req.query.limit) || 5000)),
+        start: pinhookStart(req.query.start),
       }),
     );
   } catch (err) {
@@ -11301,7 +11304,7 @@ app.get("/api/sales/pinhook/cohort", async (req, res) => {
 
 app.get("/api/sales/pinhook/sire/:key", async (req, res) => {
   try {
-    res.json(await (await sales()).pinhookSire(req.params.key, { region: salesRegion(req.query.region) ?? "EU" }));
+    res.json(await (await sales()).pinhookSire(req.params.key, { region: salesRegion(req.query.region) ?? "EU", start: pinhookStart(req.query.start) }));
   } catch (err) {
     salesError(res, "sales pinhook sire", err);
   }

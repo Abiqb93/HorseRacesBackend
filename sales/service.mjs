@@ -63,7 +63,7 @@ import { KINDS, marketTable, marketLines, marketMedians, sireMedians, sireTable,
 import { nameKey } from "./normalise.mjs";
 import { runnerSales } from "./runners.mjs";
 import { breedingLots } from "./breeding.mjs";
-import { pinhookCohort, pinhookTable, returnsOf } from "./pinhook.mjs";
+import { pinhookCohort, yearlingPinhookCohort, pinhookTable, returnsOf } from "./pinhook.mjs";
 
 export const HINTS_TABLE = "sale_fee_hints";
 const BUILD_PAGE = 50_000;
@@ -423,34 +423,40 @@ export function createSalesService({ runQuery, log = console, fetchImpl = fetch,
    * first request after each build and held with the index, so a restart
    * is no slower for it.
    */
-  async function cohortOf(region = "EU") {
+  async function cohortOf(region = "EU", start = "foal") {
     const ix = await readyNow();
     ix.pinhook ??= new Map();
-    if (!ix.pinhook.has(region)) {
-      ix.pinhook.set(region, pinhookCohort(ix.lots, { region, feeFor: ix.feeFor, sireMedians: ix.sireMedians, marketMedians: ix.marketMedians ?? new Map() }));
+    const key = `${start}|${region}`;
+    if (!ix.pinhook.has(key)) {
+      const args = { region, feeFor: ix.feeFor, sireMedians: ix.sireMedians, marketMedians: ix.marketMedians ?? new Map() };
+      ix.pinhook.set(key, start === "yearling" ? yearlingPinhookCohort(ix.lots, args) : pinhookCohort(ix.lots, args));
     }
-    return { ix, cohort: ix.pinhook.get(region) };
+    return { ix, cohort: ix.pinhook.get(key) };
   }
 
-  /** Pinhooking returns, foal to yearling or to two-year-old, grouped. */
-  async function pinhook({ region = "EU", to = "yearling", by = "year", minBought = 1 } = {}) {
-    const { ix, cohort } = await cohortOf(region);
-    return { builtAt: ix.builtAt, ...pinhookTable(cohort, { to, by, minBought }) };
+  /**
+   * Pinhooking returns, grouped: foal to yearling or to two-year-old, or with `start` "yearling" yearling to
+   * two-year-old (12 December 2026: "build the 2yo match").
+   */
+  async function pinhook({ region = "EU", to = "yearling", by = "year", minBought = 1, start = "foal" } = {}) {
+    const { ix, cohort } = await cohortOf(region, start);
+    return { builtAt: ix.builtAt, ...pinhookTable(cohort, { to: start === "yearling" ? "2yo" : to, by, minBought }) };
   }
 
-  /** The cohort itself, a page at a time: one row per foal offered, the training set for the foal model. */
-  async function pinhookCohortPage({ region = "EU", from = 2015, to = 9999, page = 1, limit = 5000 } = {}) {
-    const { ix, cohort } = await cohortOf(region);
-    const rows = cohort.rows.filter((r) => r.foal.year >= from && r.foal.year <= to);
-    const start = (Math.max(1, page) - 1) * limit;
-    return { builtAt: ix.builtAt, region, from, to, page, limit, total: rows.length, pages: Math.ceil(rows.length / limit), skipped: cohort.skipped, rows: rows.slice(start, start + limit) };
+  /** The cohort itself, a page at a time: one row per foal (or yearling) offered, the training set for the models. */
+  async function pinhookCohortPage({ region = "EU", from = 2015, to = 9999, page = 1, limit = 5000, start = "foal" } = {}) {
+    const { ix, cohort } = await cohortOf(region, start);
+    const rows = cohort.rows.filter((r) => (r.buy ?? r.foal).year >= from && (r.buy ?? r.foal).year <= to);
+    const first = (Math.max(1, page) - 1) * limit;
+    return { builtAt: ix.builtAt, region, start, from, to, page, limit, total: rows.length, pages: Math.ceil(rows.length / limit), skipped: cohort.skipped, rows: rows.slice(first, first + limit) };
   }
 
-  /** One sire's foals as pinhooks: his returns at each stage, and his foals. */
-  async function pinhookSire(key, { region = "EU" } = {}) {
-    const { ix, cohort } = await cohortOf(region);
+  /** One sire's foals (or yearlings) as pinhooks: his returns at each stage, and his horses. */
+  async function pinhookSire(key, { region = "EU", start = "foal" } = {}) {
+    const { ix, cohort } = await cohortOf(region, start);
     const k = nameKey(key);
     const rows = cohort.rows.filter((r) => r.sireKey === k);
+    if (start === "yearling") return { builtAt: ix.builtAt, sireKey: k, region, start, twoyo: returnsOf(rows, "2yo"), rows };
     return { builtAt: ix.builtAt, sireKey: k, region, yearling: returnsOf(rows, "yearling"), twoyo: returnsOf(rows, "2yo"), rows };
   }
 
