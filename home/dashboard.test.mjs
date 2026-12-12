@@ -101,3 +101,57 @@ test("names are compared the way the page compares them", () => {
   assert.equal(normHorseKey("  D'Or Et Diamant (FR) "), "dor et diamant");
   assert.equal(normHorseKey("Galileo’s Gold"), "galileos gold");
 });
+
+// King's Gambit (foaled 2021, Wathnan Racing) and KINGS GAMBIT (the South
+// African gelding foaled 2004, Mrs Fitri Hay) share a name key (12 December
+// 2026: "This has King's Gambit with the wrong connections").
+const KG_TRACKED = {
+  horseName: "KING'S GAMBIT", TrackingType: "Purchase", trackingDate: "2025-07-08",
+  sireName: "SAXON WARRIOR", damName: "PURE SYMMETRY", ownerFullName: "Wathnan Racing",
+  trainerFullName: "Harry Charlton", jockeyName: "Jamie Spencer", silkCode: "11",
+};
+const noAux = (f, over = {}) =>
+  buildAux({ userId: "richardbrown1", feeds: f, reviewed: [], shares: [], sires: [], dams: [], owners: [], jockeys: [],
+    sireHorses: {}, damHorses: {}, now: NOW, ...over });
+
+test("an entry's trainer is read off the card, and its jockey is never borrowed from the tracker", () => {
+  const f = feeds({ RacesAndEntries: [card({ Horse: "KING'S GAMBIT", Trainer: "Hamad Al Jehani", Owner: "Wathnan Racing", Rider: "" })] });
+  const dash = buildDash({ trackingRows: [KG_TRACKED], feeds: f, results: [], aux: noAux(f), now: NOW });
+  const [n] = dash.groupedNotifications.RaceUpdates.today;
+  assert.equal(n.trainerFullName, "Hamad Al Jehani");
+  assert.equal(n.jockeyName, "");
+});
+
+test("a run whose pedigree differs from the tracked horse's is another horse of the name", () => {
+  const f = feeds({ RacesAndEntries: [card({ Horse: "KINGS GAMBIT", Sire: "SILVANO", Dam: "LADY BROMPTON" })] });
+  const result = {
+    horseName: "KINGS GAMBIT", raceTitle: "Handicap", meetingDate: "2026-10-29T00:00:00.000Z", courseName: "GOODWOOD",
+    sireName: "SILVANO", damName: "LADY BROMPTON", ownerFullName: "Mrs Fitri Hay", trainerFullName: "Tom Tate",
+  };
+  const dash = buildDash({ trackingRows: [KG_TRACKED], feeds: f, results: [{ date: "2026-10-29", records: [result] }], aux: noAux(f), now: NOW });
+  assert.deepEqual(dash.groupedNotifications.RaceUpdates.today, []);
+  assert.deepEqual(dash.resultsData, []);
+});
+
+test("a tracked sire's foal is named by its own row, and a namesake by another sire is left out", () => {
+  const f = feeds({
+    RacesAndEntries: [
+      card({ Horse: "CITY OF GOLD", sireName: "WOOTTON BASSETT" }),
+      card({ Horse: "CITY OF GOLD", sireName: "SEA THE STARS", RaceTitle: "Prix X" }),
+      card({ Horse: "UNNAMED SIRE ROW", RaceTitle: "Prix Y" }),
+    ],
+  });
+  const aux = noAux(f, {
+    sires: [{ sireName: "Wootton Bassett" }],
+    sireHorses: { "Wootton Bassett": ["City Of Gold", "Unnamed Sire Row"] },
+  });
+  assert.deepEqual(aux.sireUpdates.map((r) => [r.horseName, r.title, r.sireName]), [
+    ["CITY OF GOLD", "Dewhurst Stakes", "WOOTTON BASSETT"],
+    ["UNNAMED SIRE ROW", "Prix Y", "Wootton Bassett"],
+  ]);
+  const dash = buildDash({ trackingRows: [], feeds: f, results: [], aux, now: NOW });
+  assert.deepEqual(
+    dash.groupedNotifications.RaceUpdates.today.map((n) => [n.raceTitle, n.sources]),
+    [["Dewhurst Stakes", ["SIRE"]], ["Prix Y", ["SIRE"]]],
+  );
+});

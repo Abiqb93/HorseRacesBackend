@@ -112,6 +112,49 @@ export const getEntryJockeyName = (ent) =>
   ent.jockey_short || ent["Rider"] || ent["Jockey"] || ent["Rider Name"] || ent["Jockey Name"] ||
   ent["JockeyFullName"] || ent["RiderFullName"] || "";
 
+/** The trainer named on a row: RacesAndEntries writes `Trainer`, the results table `trainerFullName`. */
+export const getEntryTrainer = (ent) =>
+  ent?.trainerFullName || ent?.trainerName || ent?.Trainer || ent?.trainer || ent?.trainer_short ||
+  ent?.TrainerFullName || "";
+
+export const getRowSire = (row) => row?.sireName || row?.Sire || row?.sire || "";
+export const getRowDam = (row) => row?.damName || row?.Dam || row?.dam || "";
+
+/**
+ * Is this row's horse the one on record, as far as its pedigree says?
+ *
+ * A horse is found by its name, and a name is not a horse. King's Gambit
+ * (foaled 2021, Wathnan Racing) and Kings Gambit (the South African gelding
+ * foaled 2004, Mrs Fitri Hay) share a name key; the mail of 12 December 2026
+ * printed one's connections on the other's run (12 December 2026: "This has
+ * King's Gambit with the wrong connections"). Where the row and the record
+ * both name a sire or a dam and they differ, it is another horse. Silence on
+ * either side is not a difference.
+ */
+export const pedigreeClash = (row, record) => {
+  if (!record) return false;
+  for (const [a, b] of [[getRowSire(row), record.sireName], [getRowDam(row), record.damName]]) {
+    const ka = normHorseKey(a);
+    const kb = normHorseKey(b);
+    if (ka && kb && ka !== kb) return true;
+  }
+  return false;
+};
+
+/**
+ * Which tracked parent a row's horse is the offspring of. A parent's foals are
+ * listed by name, so a namesake by another sire would pass on the name alone:
+ * where the row names its own sire or dam, it must be one of the tracked ones.
+ * Returns the parent, or null when the row names a different one.
+ */
+const parentOf = (parentsByHorse, key, rowParent) => {
+  const parents = parentsByHorse?.[key] || [];
+  if (!parents.length) return null;
+  if (!rowParent) return parents[parents.length - 1];
+  const want = normHorseKey(rowParent);
+  return parents.find((p) => normHorseKey(p) === want) || null;
+};
+
 export const getRecordJockeyName = (rec) =>
   rec.jockeyName || rec.jockeyFullName || rec.jockey || rec.jockey_short || rec.rider ||
   rec.riderName || rec["Jockey"] || rec["Rider"] || "";
@@ -205,10 +248,10 @@ const toUpdateRow = (ent, source, overrides = {}) => {
     dateRaw: getRaceDateRaw(ent),
     timeRaw: time,
     jockeyName: getEntryJockeyName(ent) || "",
-    trainerFullName: ent?.trainerFullName || ent?.trainerName || ent?.trainer_short || "",
+    trainerFullName: getEntryTrainer(ent),
     ownerName: ent?.ownerName || ent?.ownerFullName || ent?.Owner || ent?.owner || "",
-    sireName: ent?.sireName || "",
-    damName: ent?.damName || "",
+    sireName: getRowSire(ent),
+    damName: getRowDam(ent),
     silkCode: ent?.silkCode ?? null,
     ...overrides,
   };
@@ -296,10 +339,13 @@ export function buildAux({ userId, feeds, reviewed, shares, sires, dams, owners,
     });
   });
 
-  // SIRE and DAM: a later parent's claim on a horse wins, as on the page.
+  // SIRE and DAM: every tracked parent with a foal of that name. Where the
+  // row names nobody, the later parent's claim wins, as on the page; where it
+  // names its own sire or dam, that is the one, and a row naming a parent
+  // nobody tracks is a namesake and is left out.
   const byParent = (list, field, horsesOf) => {
     const keys = new Set();
-    const horseTo = {};
+    const parentsByHorse = {};
     for (const parent of list || []) {
       const name = parent?.[field];
       if (!name) continue;
@@ -307,10 +353,11 @@ export function buildAux({ userId, feeds, reviewed, shares, sires, dams, owners,
         const key = normHorseKey(horseName);
         if (!key) continue;
         keys.add(key);
-        horseTo[key] = name;
+        const parents = (parentsByHorse[key] ||= []);
+        if (!parents.includes(name)) parents.push(name);
       }
     }
-    return { keys, horseTo };
+    return { keys, parentsByHorse };
   };
   const sire = byParent(sires, "sireName", sireHorses || {});
   const dam = byParent(dams, "damName", damHorses || {});
@@ -318,13 +365,25 @@ export function buildAux({ userId, feeds, reviewed, shares, sires, dams, owners,
   return {
     reviewedResultsKeys,
     sharedWithMeUsers,
-    sireUpdates: matchHorseKeys(feeds, sire.keys, (key) => ({ sireName: sire.horseTo[key] || "" })),
-    damUpdates: matchHorseKeys(feeds, dam.keys, (key) => ({ damName: dam.horseTo[key] || "" })),
+    // The row's own sire or dam is printed where it names one; the tracked
+    // parent only fills a row that names nobody.
+    sireUpdates: matchHorseKeys(
+      feeds, sire.keys,
+      (key, ent) => ({ sireName: getRowSire(ent) || parentOf(sire.parentsByHorse, key, "") || "" }),
+      (key, ent) => parentOf(sire.parentsByHorse, key, getRowSire(ent)) !== null,
+    ),
+    damUpdates: matchHorseKeys(
+      feeds, dam.keys,
+      (key, ent) => ({ damName: getRowDam(ent) || parentOf(dam.parentsByHorse, key, "") || "" }),
+      (key, ent) => parentOf(dam.parentsByHorse, key, getRowDam(ent)) !== null,
+    ),
     ownerUpdates,
     jockeyUpdates: sortUpdates(jockeyMatched),
     trackedJockeyNames,
     sireHorseKeysArr: Array.from(sire.keys),
     damHorseKeysArr: Array.from(dam.keys),
+    sireParentsByHorse: sire.parentsByHorse,
+    damParentsByHorse: dam.parentsByHorse,
     ownerHorseKeysArr: Array.from(ownerKeys),
     trackedOwnerByHorse: horseToOwner,
     trackedJockeyKeysArr: Array.from(jockeyKeys),
@@ -342,6 +401,10 @@ export function buildDash({ trackingRows, feeds, results, aux, now = new Date() 
   const ownerHorseKeys = new Set(aux.ownerHorseKeysArr);
   const trackedJockeyKeys = new Set(aux.trackedJockeyKeysArr);
   const trackedOwnerByHorse = aux.trackedOwnerByHorse || {};
+  // A cache built before the parents were kept has only the keys; it is read
+  // on the name alone, as it always was.
+  const isOffspring = (keys, parentsByHorse, key, rowParent) =>
+    keys.has(key) && (!parentsByHorse || parentOf(parentsByHorse, key, rowParent) !== null);
 
   const trackedNames = buildActiveTrackedNamesFromRows(trackingRows);
   const trackedSet = new Set(trackedNames);
@@ -377,9 +440,9 @@ export function buildDash({ trackingRows, feeds, results, aux, now = new Date() 
 
   const getNotifSources = (horseKey, entry) => {
     const sources = [];
-    if (trackedSet.has(horseKey)) sources.push("DIRECT");
-    if (sireHorseKeys.has(horseKey)) sources.push("SIRE");
-    if (damHorseKeys.has(horseKey)) sources.push("DAM");
+    if (trackedSet.has(horseKey) && !pedigreeClash(entry, trackingCache[horseKey])) sources.push("DIRECT");
+    if (isOffspring(sireHorseKeys, aux.sireParentsByHorse, horseKey, getRowSire(entry))) sources.push("SIRE");
+    if (isOffspring(damHorseKeys, aux.damParentsByHorse, horseKey, getRowDam(entry))) sources.push("DAM");
     if (ownerHorseKeys.has(horseKey)) {
       const onRow = getEntryOwner(entry);
       if (!onRow || sameOwner(onRow, trackedOwnerByHorse[horseKey])) sources.push("OWNER");
@@ -421,9 +484,12 @@ export function buildDash({ trackingRows, feeds, results, aux, now = new Date() 
       raceDateOnly.setHours(0, 0, 0, 0);
       const dayDiff = Math.floor((raceDateOnly - today) / (1000 * 60 * 60 * 24));
 
-      const tinfo = trackingCache[horseKey] || {};
-      const silkCode = firstUsableSilkCode(entry?.silkCode, tinfo?.silkCode, silkLookup?.[horseKey]);
-      if (hasUsableSilkCode(silkCode)) silkLookup[horseKey] = normalizeSilkCode(silkCode);
+      // The tracker record fills only what the row does not say, and only for
+      // the same animal: a namesake's record says nothing about this horse.
+      const sameHorse = !pedigreeClash(entry, trackingCache[horseKey]);
+      const tinfo = sameHorse ? trackingCache[horseKey] || {} : {};
+      const silkCode = firstUsableSilkCode(entry?.silkCode, tinfo?.silkCode, sameHorse ? silkLookup?.[horseKey] : null);
+      if (sameHorse && hasUsableSilkCode(silkCode)) silkLookup[horseKey] = normalizeSilkCode(silkCode);
 
       const notification = {
         sources: notifSources,
@@ -438,11 +504,12 @@ export function buildDash({ trackingRows, feeds, results, aux, now = new Date() 
         dateStr,
         raceDateISO: raceDayStamp(raceDate),
         raceKey: `${rawHorseName}-${raceTitle}-${dateStr}`,
-        sireName: entry.sireName || tinfo?.sireName || "",
-        damName: entry.damName || tinfo?.damName || "",
-        ownerName: entry.ownerName || entry.ownerFullName || entry.Owner || tinfo?.ownerFullName || "",
-        trainerFullName: entry.trainerFullName || entry.trainerName || entry.trainer_short || tinfo?.trainerFullName || "",
-        jockeyName: getEntryJockeyName(entry) || tinfo?.jockeyName || "",
+        sireName: getRowSire(entry) || tinfo?.sireName || "",
+        damName: getRowDam(entry) || tinfo?.damName || "",
+        ownerName: getEntryOwner(entry) || tinfo?.ownerFullName || "",
+        trainerFullName: getEntryTrainer(entry) || tinfo?.trainerFullName || "",
+        // A jockey rides the horse in one race; nobody else's record names him.
+        jockeyName: getEntryJockeyName(entry) || "",
         silkCode,
         distance: entry?.Distance || entry?.distance || "",
         raceType: entry?.RaceType || entry?.raceType || "",
@@ -458,9 +525,9 @@ export function buildDash({ trackingRows, feeds, results, aux, now = new Date() 
   // RESULTS: today and the last seven days, one row per horse per race, every reason it is there.
   const getResultSources = (horseKey, record) => {
     const sources = [];
-    if (trackedSet.has(horseKey)) sources.push("DIRECT");
-    if (sireHorseKeys.has(horseKey)) sources.push("SIRE");
-    if (damHorseKeys.has(horseKey)) sources.push("DAM");
+    if (trackedSet.has(horseKey) && !pedigreeClash(record, trackingCache[horseKey])) sources.push("DIRECT");
+    if (isOffspring(sireHorseKeys, aux.sireParentsByHorse, horseKey, getRowSire(record))) sources.push("SIRE");
+    if (isOffspring(damHorseKeys, aux.damParentsByHorse, horseKey, getRowDam(record))) sources.push("DAM");
     if (ownerHorseKeys.has(horseKey)) {
       const onRow = getEntryOwner(record);
       if (!onRow || sameOwner(onRow, trackedOwnerByHorse[horseKey])) sources.push("OWNER");
@@ -492,8 +559,13 @@ export function buildDash({ trackingRows, feeds, results, aux, now = new Date() 
       const dedupeKey = `${horseKey}__${String(raceTitle).trim().toLowerCase()}__${formattedDate}__${timeOnly || ""}`;
       const reviewKey = `${normHorseKey(record.horseName)}-${String(raceTitle || "").trim().toLowerCase()}`;
 
-      const silkCode = firstUsableSilkCode(record?.silkCode, trackingCache[horseKey]?.silkCode, silkLookup?.[horseKey]);
-      if (hasUsableSilkCode(silkCode)) silkLookup[horseKey] = normalizeSilkCode(silkCode);
+      const sameHorse = !pedigreeClash(record, trackingCache[horseKey]);
+      const silkCode = firstUsableSilkCode(
+        record?.silkCode,
+        sameHorse ? trackingCache[horseKey]?.silkCode : null,
+        sameHorse ? silkLookup?.[horseKey] : null,
+      );
+      if (sameHorse && hasUsableSilkCode(silkCode)) silkLookup[horseKey] = normalizeSilkCode(silkCode);
 
       const baseRow = {
         sources: sourcesArr,
