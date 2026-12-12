@@ -4074,6 +4074,7 @@ const getApiDataPaging = (req) => {
  */
 const loadDaysOff = () => import("./results/daysOff.mjs");
 const loadTimeformOR = () => import("./results/timeformOR.mjs");
+const loadOwnedNow = () => import("./results/ownedNow.mjs");
 const loadIndexes = () => import("./results/indexes.mjs");
 const loadOffspring = () => import("./results/offspring.mjs");
 
@@ -4994,36 +4995,30 @@ function filterHorsesStillOwnedBy(owner, names, cb) {
   let remaining = batches.length;
   let failed = false;
 
-  for (const batch of batches) {
-    const placeholders = batch.map(() => "?").join(", ");
-    const sql = `
-      SELECT a.horseName
-      FROM APIData_Table2 a
-      JOIN (
-        SELECT horseName, MAX(meetingDate) AS latestDate
-        FROM APIData_Table2
-        WHERE horseName IN (${placeholders})
-          AND COALESCE(TRIM(ownerFullName), '') <> ''
-        GROUP BY horseName
-      ) latest
-        ON latest.horseName = a.horseName AND latest.latestDate = a.meetingDate
-      WHERE a.ownerFullName = ?
-      GROUP BY a.horseName
-    `;
-
-    db.query(sql, [...batch, who], (err, rows) => {
-      if (failed) return;
-      if (err) {
-        failed = true;
-        return cb(err);
+  // The latest run is found per horse (horseName and horseCode), so a
+  // namesake's run can neither take a horse off this list nor put one on it
+  // (results/ownedNow.mjs).
+  loadOwnedNow()
+    .then(({ latestOwnerRunsSql, namesStillOwnedBy }) => {
+      for (const batch of batches) {
+        db.query(latestOwnerRunsSql(batch.length), batch, (err, rows) => {
+          if (failed) return;
+          if (err) {
+            failed = true;
+            return cb(err);
+          }
+          for (const n of namesStillOwnedBy(rows, who, batch)) kept.add(n.toUpperCase());
+          if (--remaining === 0) {
+            // Keep the caller's spelling and order; the query decides membership only.
+            cb(null, wanted.filter((n) => kept.has(n.toUpperCase())));
+          }
+        });
       }
-      for (const r of rows || []) kept.add(String(r.horseName || "").toUpperCase());
-      if (--remaining === 0) {
-        // Keep the caller's spelling and order; the query decides membership only.
-        cb(null, wanted.filter((n) => kept.has(n.toUpperCase())));
-      }
+    }, (err) => {
+      // the module would not load; nothing has been sent, so this is the only answer
+      failed = true;
+      cb(err);
     });
-  }
 }
 
 // APIData_Table2 is refreshed once a day, so an owner's horses hold for half an
