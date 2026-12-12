@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { pinhookCohort, pinhookTable, returnsOf, bandOf, stageComplete, OUTCOMES } from "./pinhook.mjs";
+import { pinhookCohort, yearlingPinhookCohort, twoyoComplete, pinhookTable, returnsOf, bandOf, stageComplete, OUTCOMES } from "./pinhook.mjs";
 
 const TODAY = new Date("2026-11-10T00:00:00Z");
 const lot = (o) => ({
@@ -126,4 +126,73 @@ test("price bands", () => {
   assert.equal(bandOf(4999), "0-5000");
   assert.equal(bandOf(400000), "320000+");
   assert.equal(bandOf(null), null);
+});
+
+// Yearling to two-year-old (12 December 2026: "build the 2yo match"): Australian yearlings sell in January and breeze
+// in October of the same calendar year
+const ausYearling = (o) => lot({ source: "magicmillions", company: "Magic Millions", sale_key: "MM-GC", sale_name: "Magic Millions Gold Coast Yearling", region: "AUS",
+  year: 2023, sale_month: "2023-01", sale_type: "yearling", foaling_year: 2021, vendor: "Breeder", buyer: "Pinhooker", price: 100000, currency: "AUD", price_gbp: 55000, ...o });
+const ausBreeze = (o) => lot({ source: "inglis", company: "Inglis", sale_key: "ING-R2R", sale_name: "Inglis Ready2Race", region: "AUS",
+  year: 2023, sale_month: "2023-10", sale_type: "2yo", foaling_year: 2021, vendor: "Pinhooker", buyer: "Trainer", price: 200000, currency: "AUD", price_gbp: 110000, ...o });
+const yCohort = (lots, o = {}) => yearlingPinhookCohort(lots, { today: TODAY, region: "AUS", ...o });
+
+test("a yearling bought in January and breezed in October of the same year is paired", () => {
+  const c = yCohort([ausYearling({}), ausBreeze({})]);
+  assert.equal(c.rows.length, 1);
+  const r = c.rows[0];
+  assert.equal(r.start, "yearling");
+  assert.equal(r.bought, true);
+  assert.equal(r.twoyo.outcome, "resold");
+  assert.equal(r.twoyo.multiple, 2);
+  assert.equal(r.twoyo.grossGbp, 55000);
+  assert.equal(r.twoyo.complete, true);
+  assert.equal(pinhookTable(c, { to: "2yo" }).total.bought, 1);
+});
+
+test("a 2yo lot before the yearling lot, or of another foaling year, is not the resale", () => {
+  assert.equal(yCohort([ausYearling({ sale_month: "2023-11" }), ausBreeze({})]).rows[0].twoyo.outcome, "not_entered");
+  assert.equal(yCohort([ausYearling({}), ausBreeze({ foaling_year: 2022, year: 2024, sale_month: "2024-10" })]).rows[0].twoyo.outcome, "not_entered");
+});
+
+test("a Karaka yearling breezed in Australia is followed across the Tasman", () => {
+  const r = yCohort([ausYearling({ region: "NZ", sale_key: "NZB-B1", currency: "NZD" }), ausBreeze({})], { region: "NZ" }).rows[0];
+  assert.equal(r.twoyo.outcome, "resold");
+  assert.equal(r.twoyo.saleKey, "ING-R2R");
+});
+
+test("a yearling bought back stays in the cohort and never counts toward returns", () => {
+  const c = yCohort([ausYearling({ status: "rna", price_gbp: null }), ausBreeze({})]);
+  assert.equal(c.rows[0].bought, false);
+  assert.equal(returnsOf(c.rows, "2yo").bought, 0);
+});
+
+test("passed in at Book 1 and sold at Book 2: the Book 2 lot is the buy", () => {
+  const r = yCohort([ausYearling({ status: "rna", price_gbp: null }), ausYearling({ sale_key: "MM-NAT", sale_month: "2023-05", price_gbp: 20000 }), ausBreeze({})]).rows[0];
+  assert.equal(r.buy.saleKey, "MM-NAT");
+  assert.equal(r.twoyo.multiple, 5.5);
+});
+
+test("the southern two-year-old sales are over at the end of November", () => {
+  assert.equal(twoyoComplete(2024, "AUS", new Date("2026-11-10T00:00:00Z")), false);
+  assert.equal(twoyoComplete(2024, "AUS", new Date("2026-12-12T00:00:00Z")), true);
+  assert.equal(twoyoComplete(2024, "EU", new Date("2026-07-02T00:00:00Z")), true);
+});
+
+test("one horse held at one sale by three sources is one yearling, at the house's price", () => {
+  const r = yCohort([
+    ausYearling({ region: "NZ", source: "bloodhorse", sale_key: "BH-NZBKAR", lot: "935", currency: "USD", price_gbp: 70000 }),
+    ausYearling({ region: "NZ", source: "aus-nz-master", sale_key: "NZB-B2", lot: "935", price_gbp: 58000 }),
+    ausYearling({ region: "NZ", source: "parsebot", sale_key: "K-MIX", lot: "935", price_gbp: 66000 }),
+    ausBreeze({}),
+  ], { region: "NZ" }).rows;
+  assert.equal(r.length, 1);
+  assert.deepEqual(r[0].flags, []);
+  assert.equal(r[0].buy.saleKey, "NZB-B2");
+});
+
+test("a southern yearling printed with the wrong foaling year is taken as foaled two years before its sale", () => {
+  const c = yCohort([ausYearling({ foaling_year: 2022 }), ausBreeze({})]);
+  assert.equal(c.rows[0].foaled, 2021);
+  assert.equal(c.rows[0].twoyo.outcome, "resold");
+  assert.equal(c.yearFixed, 1);
 });
