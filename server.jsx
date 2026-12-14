@@ -2367,6 +2367,20 @@ const fetchGeneratedReport = (res, tableName) => {
   });
 };
 
+// The latest race in each report's own rows, for the Reports page's dates
+// (reports/latestRaceDates.mjs). Registered before the report routes so the
+// name is never read as a report.
+app.get("/api/reports/latest_race_dates", async (req, res) => {
+  try {
+    const { latestRaceDates } = await import("./reports/latestRaceDates.mjs");
+    res.setHeader("Cache-Control", "no-store");
+    res.json({ reports: await latestRaceDates(db) });
+  } catch (err) {
+    console.error("latest_race_dates failed:", err.message);
+    res.status(500).json({ error: "Database error" });
+  }
+});
+
 // 1) Blacktype ACTIVE Female Horses
 app.get("/api/reports/blacktype_fillies", (req, res) => {
   return fetchGeneratedReport(res, "report_blacktype_fillies");
