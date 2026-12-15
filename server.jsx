@@ -3555,6 +3555,46 @@ app.delete("/api/horseTracking/:horseName/type", (req, res) => {
 
 
 // ✅ PATCH: Rename/change one tracking category
+// Reset a tracked horse's details from its own runs (home/trackerIdentity.mjs).
+// The horse id picks the horse; every row the user holds under that name is
+// set to that horse's sire, dam, trainer, owner, age, sex, colour and silk.
+// Without apply=true it only says what would change.
+app.patch("/api/horseTracking/:id/identity", async (req, res) => {
+  const { id } = req.params;
+  const user = req.query.user || req.body?.user;
+  const horseCode = String(req.body?.horseCode ?? "").trim();
+  const apply = req.body?.apply === true;
+  if (!user || !horseCode) return res.status(400).json({ error: "user and horseCode are required." });
+  try {
+    const { identityFromRuns, identityChanges } = await import("./home/trackerIdentity.mjs");
+    const [record] = await runQuery("SELECT * FROM horse_tracking WHERE id = ? AND User = ? LIMIT 1", [id, user]);
+    if (!record) return res.status(404).json({ error: "No such tracker record for this user." });
+    const runs = await runQuery(
+      `SELECT horseName, horseCode, sireName, damName, trainerFullName, ownerFullName,
+              horseAge, horseGender, horseColour, silkCode, meetingDate
+         FROM APIData_Table2 WHERE horseCode = ?`,
+      [horseCode],
+    );
+    const identity = identityFromRuns(runs, record.horseName);
+    if (!identity) {
+      return res.status(422).json({ error: "That horse id has no runs under this record's name.", runs: runs.length });
+    }
+    const rows = await runQuery("SELECT * FROM horse_tracking WHERE User = ? AND horseName = ?", [user, record.horseName]);
+    const changes = identityChanges(rows, identity);
+    if (apply && changes.length) {
+      const fields = [...new Set(changes.map((c) => c.field))];
+      await runQuery(
+        `UPDATE horse_tracking SET ${fields.map((f) => `${f} = ?`).join(", ")} WHERE User = ? AND horseName = ?`,
+        [...fields.map((f) => identity[f]), user, record.horseName],
+      );
+    }
+    return res.json({ horseName: record.horseName, identity, changes, applied: apply && changes.length > 0 });
+  } catch (err) {
+    console.error("Error resetting tracker identity:", err);
+    return res.status(500).json({ error: "Database error" });
+  }
+});
+
 app.patch("/api/horseTracking/:horseName/type", (req, res) => {
   const { horseName } = req.params;
   const { user } = req.query;
