@@ -111,10 +111,11 @@ const UNNAMED = `<td class='tdh'> <span class="keepTogether"><a href="#" class="
 const NAMED = `<td class='tdh'> <span class="keepTogether"><a href="#" class="hn">Justmyluck (GB)</a> <span class="ht">HIT</span> 2023 B.G. </span> <span class="keepTogether"><span class="small">BY</span> Harry Angel (IRE)</span> <span class="keepTogether"><span class="small">EX</span> Balayage (IRE)</span></td>`;
 
 test("a Tattersalls horse cell, unnamed or named", () => {
-  assert.deepEqual(parseHorseCell(UNNAMED), { horse: null, sire: "Sea The Stars", dam: "Zvarkhova", sex: "filly", foaled: null, type: null });
-  assert.deepEqual(parseHorseCell(NAMED), { horse: "Justmyluck", sire: "Harry Angel", dam: "Balayage", sex: "gelding", foaled: 2023, type: "HIT" });
+  assert.deepEqual(parseHorseCell(UNNAMED), { horse: null, sire: "Sea The Stars", dam: "Zvarkhova", damCountry: "FR", sex: "filly", foaled: null, type: null });
+  assert.deepEqual(parseHorseCell(NAMED), { horse: "Justmyluck", sire: "Harry Angel", dam: "Balayage", damCountry: "IRE", sex: "gelding", foaled: 2023, type: "HIT" });
   const inFoal = parseHorseCell(`<a class="hn">Mylington Light (GB)</a> 2010 B.M. <span class="small">BY</span> Mount Nelson (GB) <span class="small">EX</span> Atlantic Light (GB) COVERED BY Caturra (GB)`);
   assert.equal(inFoal.dam, "Atlantic Light");
+  assert.equal(inFoal.damCountry, "GB");
   assert.equal(parseCode("OC125").year, 2025);
   assert.equal(parseCode("XYZ25"), null);
 });
@@ -221,7 +222,12 @@ test("a lot's row: the same lot hashes the same; every column has a value", () =
   const l = lot({ sale_key: "TAT-OC1", sale_label: "OC125", lot: "1", dam_key: "A MA CHERE", source: "tattersalls", price: 240000, currency: "GNS" });
   assert.equal(lotHash(l), lotHash({ ...l, price: 1 }));
   assert.notEqual(lotHash(l), lotHash({ ...l, lot: "2" }));
-  assert.equal(rowValues(l).length, 28);
+  assert.equal(rowValues(l).length, 29);
+  // the dam's country as the feed gives it, else off the dam's name where it carries one, else none
+  const at = 17;
+  assert.equal(rowValues({ ...l, dam: "Aretha", dam_country: "IRE" })[at], "IRE");
+  assert.equal(rowValues({ ...l, dam: "Aretha (NZ)" })[at], "NZ");
+  assert.equal(rowValues({ ...l, dam: "Aretha" })[at], null);
 });
 
 test("how lots left a sale: withdrawn before the ring, sold after it, offered at two or three", () => {
@@ -490,4 +496,21 @@ test("a sire's lots: every one, all history, unless a limit is asked, with the t
   assert.deepEqual(two.lots.map((l) => l.price_gbp), [5000, 4000], "the dearest first within a year");
   assert.equal((await svc.sire("S", { limit: Infinity })).lots.length, 5);
   assert.equal((await svc.sire("S")).lots.length, 5, "every lot by default: no cap");
+});
+
+test("the dam country backfill: no backslash for MySQL to swallow, and only a name ending in its country", async () => {
+  const { DAM_COUNTRY_BACKFILL, backfillDamCountry } = await import("./store.mjs");
+  const sql = DAM_COUNTRY_BACKFILL(5000);
+  assert.ok(!sql.includes("\\"), "a backslash in a MySQL string is dropped, which would match every name");
+  assert.match(sql, /WHERE dam_country IS NULL/);
+  const pattern = new RegExp(sql.match(/REGEXP '([^']+)'/)[1].replace("[[:space:]]", "\\s"));
+  assert.ok(pattern.test("Aretha (NZ)"));
+  assert.ok(pattern.test("ARETHA (SAF) "));
+  assert.ok(!pattern.test("Aretha"));
+  assert.ok(!pattern.test("Sea (The Stars) Lady"));
+  // batches until one comes back short
+  const seen = [];
+  const filled = await backfillDamCountry(async (q) => (seen.push(q), { affectedRows: seen.length === 1 ? 5000 : 12 }));
+  assert.equal(filled, 5012);
+  assert.equal(seen.length, 2);
 });

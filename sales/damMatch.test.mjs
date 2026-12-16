@@ -84,3 +84,12 @@ test("country keys: the stud books' spellings agree", () => {
   assert.equal(nameCountry("Aretha (NZ)"), "NZ");
   assert.equal(nameCountry("Aretha"), null);
 });
+
+test("the dam's country stored on the lot counts where her name no longer carries it", () => {
+  const stored = [
+    { year: 2026, sale: "Tattersalls Somerville", type: "yearling", lot: "187", sire: "Phoenix of Spain", foaled: 2025, dam: "Some Dam", damCountry: "IRE" },
+    { year: 2025, sale: "Inglis Easter", type: "yearling", lot: "283", sire: "So You Think", foaled: 2023, dam: "Some Dam", damCountry: "AUS" },
+  ];
+  const n = matchLots(stored, null, { damCountry: "IRE" });
+  assert.deepEqual(n.lots.map((l) => [l.lot, l.damMatch]), [["187", "confirmed"], ["283", "other"]]);
+});

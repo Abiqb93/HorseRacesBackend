@@ -19,7 +19,7 @@
  * sales sell unbroken stores and pointers that fit none of the market's
  * kinds, so only their foals are kept, as at Tattersalls Ireland.
  */
-import { nameKey, sexOf } from "./normalise.mjs";
+import { nameKey, sexOf, countryIn } from "./normalise.mjs";
 import { convert } from "./fx.mjs";
 
 /* ---------------------------------------------------------------- CSV */
@@ -322,7 +322,7 @@ export function fromScraperResults(sale) {
       source: "goffs-parsebot", company: base.company ?? "Goffs", sale_key: filed.key, sale_name: filed.name, sale_tier: base.tier ?? null,
       sale_label: sale.tag, region: "EU", year: sale.year, sale_type: type, lot: String(l.lot_number ?? ""),
       horse: null, sire: l.sire ? String(l.sire).replace(/\s*\([A-Z]{2,4}\)\s*$/, "") : null, sire_key: nameKey(l.sire) || null,
-      dam: l.dam ? String(l.dam).replace(/\s*\([A-Z]{2,4}\)\s*$/, "") : null, dam_key: nameKey(l.dam) || null,
+      dam: l.dam ? String(l.dam).replace(/\s*\([A-Z]{2,4}\)\s*$/, "") : null, dam_key: nameKey(l.dam) || null, dam_country: countryIn(l.dam),
       sex: sexOf(l.sex), foaling_year: yob, vendor: l.consignor ?? null, buyer: status === "sold" ? l.purchaser ?? null : null,
       status, price, bid: status === "rna" ? bid : null, currency: ccy,
       price_gbp: price ? Math.round(convert(price, ccy, "GBP", String(sale.year)) ?? 0) || null : null,

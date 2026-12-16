@@ -22,7 +22,7 @@
  * at the sale, and broodmares from the house's own "Mutterstuten" filter
  * (horseType=motherMares), asked once for each sale that mixes ages.
  */
-import { nameKey } from "./normalise.mjs";
+import { nameKey, countryIn } from "./normalise.mjs";
 import { convert } from "./fx.mjs";
 
 /**
@@ -147,6 +147,7 @@ export function parseLots(list, { mares = null } = {}) {
       sire_key: nameKey(l.fatherName),
       dam: bare(l.motherName),
       dam_key: nameKey(l.motherName),
+      dam_country: countryIn(l.motherName),
       sex: SEX[String(l.horseGender ?? "").toLowerCase()] ?? null,
       foaling_year: Number(l.horseBirthdate) || null,
       vendor: clean(l.sellerName),

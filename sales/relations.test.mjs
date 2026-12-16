@@ -36,3 +36,9 @@ test("relations: no dam, no query", async () => {
   const svc = createSalesService({ runQuery: async () => { throw new Error("should not run"); }, log: {} });
   assert.deepEqual(await svc.relations(""), { damKey: "", total: 0, lots: [] });
 });
+
+test("relations: the dam's country comes through from the lots table", async () => {
+  const svc = createSalesService({ runQuery: async () => [{ source: "tattersalls", sale_key: "TAT-SOM", sale_label: "SOM26", year: 2026, sale_type: "yearling", lot: "187", dam: "Aretha", dam_key: "ARETHA", dam_country: "IRE", status: "sold", price: "15000" }], log: {} });
+  const out = await svc.relations("Aretha");
+  assert.equal(out.lots[0].damCountry, "IRE");
+});

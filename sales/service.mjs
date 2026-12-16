@@ -18,7 +18,7 @@ import zlib from "node:zlib";
 import fs from "node:fs";
 import path from "node:path";
 import { convert } from "./fx.mjs";
-import { ensureSalesSchema, upsertLots, dropSuperseded, dropRekeyed, logImport, LOTS_TABLE, IMPORTS_TABLE } from "./store.mjs";
+import { ensureSalesSchema, backfillDamCountry, upsertLots, dropSuperseded, dropRekeyed, logImport, LOTS_TABLE, IMPORTS_TABLE } from "./store.mjs";
 import { TATTERSALLS, codeFor, fetchResults, reconcile } from "./tattersalls.mjs";
 import { fetchExport as fetchArqana } from "./arqana.mjs";
 import * as keeneland from "./keeneland.mjs";
@@ -164,6 +164,10 @@ export function createSalesService({ runQuery, log = console, fetchImpl = fetch,
   async function ensure() {
     await ensureSalesSchema(runQuery);
     await runQuery(CREATE_HINTS, []);
+    // the dam's country for lots already held, off the name as stored; in the background, as it can take a while
+    backfillDamCountry(runQuery)
+      .then((n) => n && log.log?.(`[sales] dam country filled on ${n} lots from the dam's name`))
+      .catch((err) => log.warn?.(`[sales] dam country backfill: ${err.message}`));
   }
 
   /* ------------------------------------------------------------- fees */
@@ -358,7 +362,7 @@ export function createSalesService({ runQuery, log = console, fetchImpl = fetch,
     if (!k) return { damKey: k, total: 0, lots: [] };
     const rows = await runQuery(
       `SELECT /*+ MAX_EXECUTION_TIME(60000) */ source, company, sale_key, sale_name, sale_label, region, year, sale_month, sale_type, lot,
-              horse, sire, dam, dam_key, sex, foaling_year, vendor, buyer, status, after_sale, price, bid, currency, price_gbp
+              horse, sire, dam, dam_key, dam_country, sex, foaling_year, vendor, buyer, status, after_sale, price, bid, currency, price_gbp
          FROM ${LOTS_TABLE} WHERE dam_key = ?`,
       [k],
     );
@@ -373,7 +377,8 @@ export function createSalesService({ runQuery, log = console, fetchImpl = fetch,
     const n = (v) => (v == null ? null : Number(v));
     const lots = [...best.values()].map((r) => ({
       year: r.year, month: r.sale_month ?? null, company: r.company ?? null, sale: r.sale_name ?? r.sale_key, saleKey: r.sale_key, saleCode: r.sale_label ?? null,
-      region: r.region ?? null, type: r.sale_type, lot: r.lot ?? null, horse: r.horse ?? null, sire: r.sire ?? null, dam: r.dam ?? null, sex: r.sex ?? null,
+      region: r.region ?? null, type: r.sale_type, lot: r.lot ?? null, horse: r.horse ?? null, sire: r.sire ?? null, dam: r.dam ?? null,
+      damCountry: r.dam_country ?? null, sex: r.sex ?? null,
       foaled: r.foaling_year ?? null, vendor: r.vendor ?? null, buyer: r.buyer ?? null, status: r.status, afterSale: Boolean(r.after_sale),
       price: n(r.price), bid: n(r.bid), currency: r.currency ?? null, priceGbp: n(r.price_gbp), link: lotLink(r),
     }));

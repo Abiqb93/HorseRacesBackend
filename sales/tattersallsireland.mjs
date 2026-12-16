@@ -213,6 +213,7 @@ export function parseResults(html, code, sale) {
       sire_key: nameKey(horse.sire),
       dam: horse.dam,
       dam_key: nameKey(horse.dam),
+      dam_country: horse.damCountry ?? null,
       sex: SEX[horse.sex] ?? null,
       foaling_year: foaled,
       vendor: col.vendor >= 0 ? text(cells[col.vendor]) || null : null,
