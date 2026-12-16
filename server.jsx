@@ -11281,6 +11281,19 @@ app.get("/api/sales/sire/:key/lots", async (req, res) => {
   }
 });
 
+/**
+ * A dam's produce in the sale ring, lot by lot, newest first, each with its
+ * catalogue page at the house where we can build one: the pedigree references
+ * on a horse's page (sales/links.mjs).
+ */
+app.get("/api/sales/relations/:dam", async (req, res) => {
+  try {
+    res.json(await (await sales()).relations(req.params.dam));
+  } catch (err) {
+    salesError(res, "sales relations", err);
+  }
+});
+
 app.get("/api/sales/dam/:key", async (req, res) => {
   try {
     res.json(await (await sales()).dam(req.params.key));
