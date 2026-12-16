@@ -23,7 +23,7 @@
  * figure is the bid, and GST, where the vendor is registered for it, is
  * invoiced on top.
  */
-import { nameKey } from "./normalise.mjs";
+import { nameKey, countryIn } from "./normalise.mjs";
 import { convert } from "./fx.mjs";
 
 const UA = "BlandfordBloodstock/1.0 (sales results; +https://www.blandfordbloodstock.tech)";
@@ -289,6 +289,7 @@ export function parseResults(csvText, { id, title = null, month = null } = {}) {
       sire_key: nameKey(r[col.sire]),
       dam: bare(r[col.dam]),
       dam_key: nameKey(r[col.dam]),
+      dam_country: countryIn(r[col.dam]),
       sex: SEX[String(r[col.sex] ?? "").trim().toUpperCase()] ?? null,
       foaling_year: born ? Number(born) : null,
       vendor: clean(r[col.vendor]),

@@ -9,6 +9,7 @@
  * (dropSuperseded), because the house is the record of what happened.
  */
 import crypto from "node:crypto";
+import { countryIn } from "./normalise.mjs";
 
 export const LOTS_TABLE = "sale_lots";
 export const IMPORTS_TABLE = "sale_imports";
@@ -33,6 +34,7 @@ export const CREATE_LOTS = `
     sire_key VARCHAR(96) NULL,
     dam VARCHAR(96) NULL,
     dam_key VARCHAR(96) NULL,
+    dam_country VARCHAR(4) NULL,
     sex VARCHAR(8) NULL,
     foaling_year SMALLINT NULL,
     vendor VARCHAR(191) NULL,
@@ -71,6 +73,32 @@ export const CREATE_IMPORTS = `
 export async function ensureSalesSchema(runQuery) {
   await runQuery(CREATE_LOTS, []);
   await runQuery(CREATE_IMPORTS, []);
+  // the dam's country of origin, added 16 December 2026 ("should match on Dam (Country of Origin)")
+  const has = await runQuery(
+    `SELECT COUNT(*) AS n FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = 'dam_country'`,
+    [LOTS_TABLE],
+  );
+  if (!Number(has?.[0]?.n)) await runQuery(`ALTER TABLE ${LOTS_TABLE} ADD COLUMN dam_country VARCHAR(4) NULL`, []);
+}
+
+/**
+ * The dam's country for lots written before the column, where the dam's name as stored still carries it ("Aretha
+ * (NZ)"), in batches. Lots whose feed dropped the country are filled when their sale is read again. Safe to run again:
+ * it touches only rows without a country. Returns how many rows it filled.
+ */
+export const DAM_COUNTRY_BACKFILL = (batch) =>
+  `UPDATE ${LOTS_TABLE} SET dam_country = UPPER(SUBSTRING_INDEX(SUBSTRING_INDEX(TRIM(dam), '(', -1), ')', 1))
+    WHERE dam_country IS NULL AND dam REGEXP '[(][A-Za-z]{2,4}[)][[:space:]]*$' LIMIT ${Number(batch)}`;
+
+export async function backfillDamCountry(runQuery, { batch = 5000, max = 400 } = {}) {
+  let filled = 0;
+  for (let i = 0; i < max; i++) {
+    const r = await runQuery(DAM_COUNTRY_BACKFILL(batch), []);
+    const n = Number(r?.affectedRows ?? 0);
+    filled += n;
+    if (n < batch) break;
+  }
+  return filled;
 }
 
 /** A lot's identity, hashed: sale, year, the sale's own label, lot number, dam. */
@@ -79,7 +107,7 @@ export const lotHash = (l) =>
 
 const COLUMNS = [
   "lot_hash", "source", "company", "sale_key", "sale_name", "sale_label", "sale_tier", "region", "year", "sale_month", "sale_type", "lot",
-  "horse", "sire", "sire_key", "dam", "dam_key", "sex", "foaling_year", "vendor", "buyer", "status", "after_sale", "price", "bid", "currency",
+  "horse", "sire", "sire_key", "dam", "dam_key", "dam_country", "sex", "foaling_year", "vendor", "buyer", "status", "after_sale", "price", "bid", "currency",
   "price_gbp", "record",
 ];
 const cut = (v, n) => (v === null || v === undefined ? null : String(v).slice(0, n));
@@ -89,14 +117,17 @@ export function rowValues(l) {
   return [
     lotHash(l), cut(l.source, 24), cut(l.company, 48), cut(l.sale_key, 24), cut(l.sale_name, 96), cut(l.sale_label, 96), l.sale_tier ?? null,
     cut(l.region, 3), l.year, cut(l.sale_month, 7), cut(l.sale_type, 12), cut(l.lot, 16), cut(l.horse, 96), cut(l.sire, 96), cut(l.sire_key, 96),
-    cut(l.dam, 96), cut(l.dam_key, 96), cut(l.sex, 8), l.foaling_year ?? null, cut(l.vendor, 191), cut(l.buyer, 191), cut(l.status, 12),
+    cut(l.dam, 96), cut(l.dam_key, 96), cut(l.dam_country ?? countryIn(l.dam), 4), cut(l.sex, 8), l.foaling_year ?? null, cut(l.vendor, 191), cut(l.buyer, 191), cut(l.status, 12),
     l.after_sale ? 1 : 0, l.price ?? null, l.bid ?? null, cut(l.currency, 3), l.price_gbp ?? null, l.record ? JSON.stringify(l.record) : null,
   ];
 }
 
 /** Lots written in batches, each one replacing its earlier reading. Returns how many were written. */
 export async function upsertLots(runQuery, lots, { batch = 500 } = {}) {
-  const update = COLUMNS.filter((c) => c !== "lot_hash").map((c) => `${c} = VALUES(${c})`).join(", ");
+  // a reading without the dam's country leaves the one already held
+  const update = COLUMNS.filter((c) => c !== "lot_hash")
+    .map((c) => (c === "dam_country" ? `${c} = COALESCE(VALUES(${c}), ${c})` : `${c} = VALUES(${c})`))
+    .join(", ");
   let n = 0;
   for (let i = 0; i < lots.length; i += batch) {
     const chunk = lots.slice(i, i + batch);

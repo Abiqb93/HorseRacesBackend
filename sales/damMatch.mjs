@@ -97,7 +97,7 @@ export function matchLots(lots, view, { horse = null, sire = null, foaled = null
   const want = countryKey(damCountry);
   // her country against the country the lot's dam carries, where it carries one
   const byCountry = (l) => {
-    const c = nameCountry(l.dam);
+    const c = countryKey(l.damCountry) ?? nameCountry(l.dam);
     if (!want || !c) return null;
     return c === want ? "confirmed" : "other";
   };

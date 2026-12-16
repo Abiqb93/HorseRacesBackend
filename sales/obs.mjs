@@ -16,7 +16,7 @@
  * read the same way by id. Sales before 2024 are on older pages at
  * obscatalog.com (<mon>results/<year>/), not read here.
  */
-import { nameKey } from "./normalise.mjs";
+import { nameKey, countryIn } from "./normalise.mjs";
 import { convert } from "./fx.mjs";
 
 /**
@@ -143,6 +143,7 @@ export function parseSale(doc) {
       sire_key: nameKey(h.sire_name),
       dam: bare(h.dam_name),
       dam_key: nameKey(h.dam_name),
+      dam_country: countryIn(h.dam_name),
       sex: SEX[String(h.sex ?? "").toUpperCase()] ?? null,
       foaling_year: foaled,
       vendor: consignor(h.consignor_name ?? h.property_line_1),

@@ -38,6 +38,16 @@ export function horseName(raw) {
   return name && !/^(bay|chestnut|grey|gray|brown|black|roan|dark)/i.test(name) ? name : null;
 }
 
+/**
+ * The country of origin a name carries, as the house prints it: "Aretha (IRE)" -> "IRE". Null where the name carries
+ * none (16 December 2026: "should match on Dam (Country of Origin)"). A name without one is not taken to be
+ * home-bred: the country is stored only where it is printed.
+ */
+export function countryIn(raw) {
+  const m = String(raw ?? "").trim().match(/\(([A-Za-z]{2,4})\)\s*$/);
+  return m ? m[1].toUpperCase() : null;
+}
+
 export function sexOf(raw) {
   const s = String(raw ?? "").toLowerCase();
   if (/colt|^c$|^h$|horse|stallion|ridgling|rig/.test(s)) return "colt";

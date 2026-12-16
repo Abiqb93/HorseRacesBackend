@@ -12,7 +12,7 @@
  * aggregate, average, median, top). They are kept beside the lots so every
  * import is checked against the house's figures.
  */
-import { nameKey, horseName } from "./normalise.mjs";
+import { nameKey, horseName, countryIn } from "./normalise.mjs";
 import { convert } from "./fx.mjs";
 
 /** The house's sales: code prefix -> what it sells, when, and where it sits. */
@@ -75,11 +75,12 @@ export function parseHorseCell(html) {
   const by = (plain.match(/\bBY\s+(.+?)(?=\s+EX\s|$)/) ?? [])[1] ?? null;
   const ex = (plain.match(/\bEX\s+(.+?)$/) ?? [])[1] ?? null;
   const strip = (s) => (s ? s.replace(/\s*\([A-Z]{2,3}\)\s*$/, "").trim() : null);
+  // the dam's country of origin as printed, "EX Aretha (IRE)" (16 December 2026: "should match on Dam (Country of Origin)")
   if (by || ex) {
-    return { horse: strip(names[0] ?? null), sire: strip(by), dam: strip(ex), sex: SEX[sexCode] ?? null, foaled: year, type };
+    return { horse: strip(names[0] ?? null), sire: strip(by), dam: strip(ex), damCountry: countryIn(ex), sex: SEX[sexCode] ?? null, foaled: year, type };
   }
   // Unnamed: the first two names are the sire and the dam.
-  return { horse: null, sire: strip(names[0] ?? null), dam: strip(names[1] ?? null), sex: SEX[sexCode] ?? null, foaled: year, type };
+  return { horse: null, sire: strip(names[0] ?? null), dam: strip(names[1] ?? null), damCountry: countryIn(names[1]), sex: SEX[sexCode] ?? null, foaled: year, type };
 }
 
 /**
@@ -179,6 +180,7 @@ export function parseResults(html, code) {
       sire_key: nameKey(horse.sire),
       dam: horse.dam,
       dam_key: nameKey(horse.dam),
+      dam_country: horse.damCountry ?? null,
       sex: horse.sex === "mare" ? "filly" : horse.sex,
       foaling_year: foaled,
       vendor,
