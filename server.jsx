@@ -11288,7 +11288,20 @@ app.get("/api/sales/sire/:key/lots", async (req, res) => {
  */
 app.get("/api/sales/relations/:dam", async (req, res) => {
   try {
-    res.json(await (await sales()).relations(req.params.dam));
+    const out = await (await sales()).relations(req.params.dam);
+    // With the horse named, each lot is checked against Arion's foals of its dam (sales/damMatch.mjs): her mare is the
+    // one with this horse among her foals (16 December 2026: "you need to match the dam very accurately").
+    const horse = String(req.query.horse ?? "").trim().slice(0, 96) || null;
+    const sire = String(req.query.sire ?? "").trim().slice(0, 96) || null;
+    const foaled = /^\d{4}/.test(String(req.query.foaled ?? "")) ? String(req.query.foaled).slice(0, 4) : null;
+    // the dam's country of origin (16 December 2026: "should match on Dam (Country of Origin)")
+    const damCountry = /^[A-Za-z]{2,4}$/.test(String(req.query.damCountry ?? "")) ? String(req.query.damCountry).toUpperCase() : null;
+    if (!horse && !(sire && foaled) && !damCountry) return res.json(out);
+    const dam = String(req.params.dam).replace(/\s*\([A-Za-z]{2,4}\)\s*$/, "").trim();
+    const view = await arionDamView(dam, { wait: 25000 }).catch(() => null);
+    const { matchLots } = await import("./sales/damMatch.mjs");
+    const m = matchLots(out.lots, view, { horse, sire, foaled, damCountry });
+    res.json({ ...out, mare: m.mare, matchReason: m.reason, arionCapped: m.capped ?? null, lots: m.lots });
   } catch (err) {
     salesError(res, "sales relations", err);
   }
