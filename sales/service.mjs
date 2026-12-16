@@ -61,6 +61,7 @@ export const LAST_RESORT = new Set(["bloodhorse"]);
 export const HOUSE_SOURCES = ["tattersalls", "arqana", ...Object.keys(FEEDS).filter((k) => !LAST_RESORT.has(k)), "goffs"];
 import { KINDS, marketTable, marketLines, marketMedians, sireMedians, sireTable, hitTable, damRecord, feeFinder, figures, preferHouses, oneLotOnce, lastResort } from "./metrics.mjs";
 import { nameKey } from "./normalise.mjs";
+import { lotLink } from "./links.mjs";
 import { runnerSales } from "./runners.mjs";
 import { breedingLots } from "./breeding.mjs";
 import { pinhookCohort, yearlingPinhookCohort, pinhookTable, returnsOf } from "./pinhook.mjs";
@@ -344,6 +345,40 @@ export function createSalesService({ runQuery, log = console, fetchImpl = fetch,
     const lots = [...best.values()].map((r) => ({ ...r, price: r.price == null ? null : Number(r.price), bid: r.bid == null ? null : Number(r.bid) }));
     lots.sort((a, b) => String(b.sale_month ?? b.year).localeCompare(String(a.sale_month ?? a.year)) || (b.price ?? 0) - (a.price ?? 0));
     return { sireKey: k, total: lots.length, lots };
+  }
+
+  /**
+   * Every lot out of one dam, read from the lots table with the horse's name, the house's sale code and the sale month
+   * (the index keeps none of the three), each with its catalogue page at the house where the code gives one
+   * (sales/links.mjs). The pedigree references on a horse's page: its brothers and sisters in the ring, newest first.
+   * A lot two feeds hold is kept once, the house's own results first, as sireLots does.
+   */
+  async function relations(key) {
+    const k = nameKey(key);
+    if (!k) return { damKey: k, total: 0, lots: [] };
+    const rows = await runQuery(
+      `SELECT /*+ MAX_EXECUTION_TIME(60000) */ source, company, sale_key, sale_name, sale_label, region, year, sale_month, sale_type, lot,
+              horse, sire, dam, dam_key, sex, foaling_year, vendor, buyer, status, after_sale, price, bid, currency, price_gbp
+         FROM ${LOTS_TABLE} WHERE dam_key = ?`,
+      [k],
+    );
+    // the house's own row first, then one that gives a catalogue link
+    const rank = (r) => (HOUSE_SOURCES.includes(r.source) ? 2 : 0) + (lotLink(r) ? 1 : 0);
+    const best = new Map();
+    for (const r of rows) {
+      const id = [r.sale_key, r.year, String(r.lot ?? "").trim()].join("|");
+      const had = best.get(id);
+      if (!had || rank(r) > rank(had)) best.set(id, r);
+    }
+    const n = (v) => (v == null ? null : Number(v));
+    const lots = [...best.values()].map((r) => ({
+      year: r.year, month: r.sale_month ?? null, company: r.company ?? null, sale: r.sale_name ?? r.sale_key, saleKey: r.sale_key, saleCode: r.sale_label ?? null,
+      region: r.region ?? null, type: r.sale_type, lot: r.lot ?? null, horse: r.horse ?? null, sire: r.sire ?? null, dam: r.dam ?? null, sex: r.sex ?? null,
+      foaled: r.foaling_year ?? null, vendor: r.vendor ?? null, buyer: r.buyer ?? null, status: r.status, afterSale: Boolean(r.after_sale),
+      price: n(r.price), bid: n(r.bid), currency: r.currency ?? null, priceGbp: n(r.price_gbp), link: lotLink(r),
+    }));
+    lots.sort((a, b) => String(b.month ?? b.year).localeCompare(String(a.month ?? a.year)) || (b.price ?? 0) - (a.price ?? 0));
+    return { damKey: k, total: lots.length, lots };
   }
 
   async function dam(key) {
@@ -887,7 +922,7 @@ export function createSalesService({ runQuery, log = console, fetchImpl = fetch,
   const busy = () => Boolean(job);
 
   return {
-    ensure, build, ready, busy, people, market, sires, sire, sireLots, dam, runners, breeding, hit, pinhook, pinhookCohortPage, pinhookSire, commercialInputs, status, figures, manifest,
+    ensure, build, ready, busy, people, market, sires, sire, sireLots, dam, relations, runners, breeding, hit, pinhook, pinhookCohortPage, pinhookSire, commercialInputs, status, figures, manifest,
     importTattersalls, runTattersalls, refreshTattersalls, importArqana, runArqana, refreshArqana, importHouse, runHouse, refreshHouse, importLots,
     acceptSeed, queueSeed,
   };
