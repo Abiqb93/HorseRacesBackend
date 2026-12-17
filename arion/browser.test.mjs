@@ -41,6 +41,7 @@ import {
   probe,
   clearRefusal,
   loginPausedUntil,
+  loginShape,
 } from "./browser.mjs";
 import { REPORTS_PATH } from "./browser.mjs";
 
@@ -1004,4 +1005,14 @@ test("what the page already shows is read before the horse is opened: names, fra
   assert.ok(had.has("https://arion.co.nz/HabrokRefresh.aspx"));
   assert.ok(had.has("https://arion.co.nz/PedigreeReports/PedigreeReports.aspx"));
   assert.ok(had.has(OLD_HTML));
+});
+
+test("the status shows the stored login's shape and never its text", () => {
+  const got = loginShape({ ARION_USERNAME: " user@example.com", ARION_PASSWORD: '"pa$$word"\n' });
+  assert.deepEqual(got.user, { set: true, length: 17, quoted: false, spaceAtEnds: true, lineBreak: false, email: true });
+  assert.deepEqual(got.password, { set: true, length: 11, quoted: false, spaceAtEnds: true, lineBreak: true });
+  assert.equal(loginShape({ ARION_USERNAME: "user@example.com", ARION_PASSWORD: '"secret"' }).password.quoted, true);
+  assert.deepEqual(loginShape({}).user, { set: false });
+  assert.doesNotMatch(JSON.stringify(got), /example|pa\$\$/);
+  assert.match(got.startedAt, /^\d{4}-\d\d-\d\dT/);
 });
