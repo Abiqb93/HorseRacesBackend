@@ -18928,18 +18928,21 @@ app.get("/api/studies/linebreeding/results", async (req, res) => {
 
 app.get("/api/arion/status", async (req, res) => {
   const { client } = await arion();
-  if (req.query.check === "1" && client.configured()) {
+  // searches and reports run in the browser connection, which keeps its own
+  // session and its own pause after Arion refuses the login
+  const browser = await import("./arion/browser.mjs").catch(() => null);
+  const shown = () => {
+    const status = client.status();
+    return { ...status, loggedIn: browser?.sessionKept?.() ?? false, loginPausedUntil: browser?.loginPausedUntil() ?? status.loginPausedUntil ?? null, login: browser?.loginShape?.() ?? null };
+  };
+  if (req.query.check === "1" && client.configured() && browser) {
     try {
-      await client.check();
+      await browser.warmSession();
     } catch (err) {
-      return res.json({ ...client.status(), error: err.message, code: err.code ?? "arion" });
+      return res.json({ ...shown(), error: err.message, code: err.code ?? "arion" });
     }
   }
-  // searches and reports run in the browser connection, which keeps its own
-  // pause after Arion refuses the login
-  const browser = await import("./arion/browser.mjs").catch(() => null);
-  const status = client.status();
-  return res.json({ ...status, loginPausedUntil: browser?.loginPausedUntil() ?? status.loginPausedUntil ?? null, login: browser?.loginShape?.() ?? null });
+  return res.json(shown());
 });
 
 app.post("/api/arion/search", async (req, res) => {
@@ -19090,73 +19093,43 @@ app.get("/api/arion/file/:id", async (req, res) => {
 
 app.get("/api/arion/diagnose", async (req, res) => {
   if (!/^(on|1|true)$/i.test(process.env.ARION_DIAGNOSE ?? "")) return res.status(404).json({ error: "Off: set ARION_DIAGNOSE=on to use it." });
-  const { client } = await arion();
-  try {
-    return res.json(await client.diagnose({ name: String(req.query.name ?? "Frankel").slice(0, 60) }));
-  } catch (err) {
-    return arionFail(res, err);
-  }
+  // the old form-post reader cannot reach Arion's new site: the same free check as browser-check
+  return arionSiteCheck(req, res, null);
 });
 
-// Does a real browser work on this service, and what does Arion's search
-// actually answer with?
-//
-// The connection reads Arion by emulating its form posts, which cannot open
-// the modal dialog Arion puts its search results in — so every search came
-// back looking empty, including ones Arion certainly answers. This route
-// launches Chromium instead, logs in, runs one search and reports the shape of
-// what came back, along with the memory the browser cost. It never touches the
-// report menu, so it cannot order anything: searching on Arion is free.
-//
-// It answers 200 with `ok: false` and a `stage` when it fails, because saying
-// which step broke is the whole point of it.
+// Does the browser connection work on this service: signs in on Arion's site
+// and runs one search, free. Off unless ARION_DIAGNOSE is on.
 app.get("/api/arion/browser-check", async (req, res) => {
   if (!/^(on|1|true)$/i.test(process.env.ARION_DIAGNOSE ?? "")) return res.status(404).json({ error: "Off: set ARION_DIAGNOSE=on to use it." });
-  try {
-    const mod = await import("./arion/browser.mjs");
-    return res.json(await mod.probe({
-      name: String(req.query.name ?? "Frankel").slice(0, 60),
-      kind: ["named", "dam", "theoretical"].includes(req.query.kind) ? req.query.kind : "named",
-      sire: String(req.query.sire ?? "").slice(0, 60),
-      dam: String(req.query.dam ?? "").slice(0, 60),
-      year: Number(req.query.year) || null,
-      country: String(req.query.country ?? "").slice(0, 8),
-      // ?shot=1 returns a JPEG of the page after the search, base64, so the
-      // dialog can be looked at rather than guessed at through selectors
-      shot: /^(1|true|on)$/i.test(String(req.query.shot ?? "")),
-    }));
-  } catch (err) {
-    // playwright-core missing, or no browser in the image: that is an answer
-    console.error("[arion] browser-check:", err.message);
-    return res.json({ ok: false, stage: "launch", why: err.message });
-  }
+  return arionSiteCheck(req, res, null);
 });
 
-// One report made step by step, a screenshot at each: which order of choosing
-// the report and opening the horse Arion actually builds from. It makes real
-// reports, in a browser of its own; off unless ARION_DIAGNOSE is on.
+// One report taken as far as its price: the horse and the report chosen on
+// Arion's site and the price Purchase Report states read, never pressed, so
+// it costs nothing. Off unless ARION_DIAGNOSE is on.
 app.get("/api/arion/report-check", async (req, res) => {
   if (!/^(on|1|true)$/i.test(process.env.ARION_DIAGNOSE ?? "")) return res.status(404).json({ error: "Off: set ARION_DIAGNOSE=on to use it." });
+  const { REPORTS } = await import("./arion/client.mjs");
+  return arionSiteCheck(req, res, REPORTS.find((r) => r.id === req.query.report) ?? REPORTS.find((r) => r.id === "grid-4"));
+});
+
+async function arionSiteCheck(req, res, report) {
+  const kind = ["named", "dam", "theoretical"].includes(req.query.kind) ? req.query.kind : "named";
   try {
-    const mod = await import("./arion/browser.mjs");
-    const { REPORTS } = await import("./arion/client.mjs");
-    const report = REPORTS.find((r) => r.id === req.query.report) ?? REPORTS.find((r) => /^standard pedigree$/i.test(r.label));
-    return res.json(await mod.reportProbe({
-      mode: ["before", "after", "field", "watch"].includes(req.query.mode) ? req.query.mode : "after",
-      kind: ["named", "dam", "theoretical"].includes(req.query.kind) ? req.query.kind : "theoretical",
-      name: String(req.query.name ?? "").slice(0, 60),
+    const site = await import("./arion/site.mjs");
+    return res.json(await site.siteCheck({
+      kind,
+      name: String(req.query.name ?? (kind === "named" ? "Frankel" : "")).slice(0, 60),
       sire: String(req.query.sire ?? "").slice(0, 60),
       dam: String(req.query.dam ?? "").slice(0, 60),
       year: Number(req.query.year) || null,
-      country: String(req.query.country ?? "").slice(0, 8),
-      reportId: report.id,
-      label: report.label,
+      report,
     }));
   } catch (err) {
-    console.error("[arion] report-check:", err.message);
-    return res.json({ ok: false, stage: "launch", why: err.message });
+    console.error("[arion] site check:", err.message);
+    return res.json({ ok: false, stage: err.code ?? "launch", why: err.message });
   }
-});
+}
 
 // Start the server
 app.listen(port, () => {

@@ -3,7 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
-import { asMatch, chooseCandidate, createGridFetcher, parseGrid, parseSubject, pathOf, payloadFor, referenceFor, splitName } from "./pedigreeGrid.mjs";
+import { asMatch, chooseCandidate, createGridFetcher, inbreedingOf, parseGrid, parseSubject, pathOf, payloadFor, referenceFor, splitName } from "./pedigreeGrid.mjs";
 import * as store from "../pedigree/store.mjs";
 
 /* Arion's 5x5 grid for Prudenzia (IRE) 2005, as the page came back on 22 October 2026. */
@@ -249,4 +249,25 @@ test("the new site's grid names its horse from the subtitle the client keeps", (
 test("a new grid cut short is refused, as the old one was", () => {
   const cut = NEW_GRID.slice(0, NEW_GRID.lastIndexOf('<div class="pg-cell"'));
   assert.throws(() => parseGrid(cut, { generations: 4 }), /four-generation grid \(29 ancestors/);
+});
+
+test("a new grid's inbreeding is worked out from its ancestors, in Equineline's shape", () => {
+  // Circios (IRE) 2022, 5x5 bought 17 December 2026: her sire line and her damsire both go back to Danzig
+  const at = (path, name, foaling_year = null) => ({ path, name, foaling_year });
+  const ancestors = [
+    at("S", "Kingman"), at("SS", "Invincible Spirit"), at("SSS", "Green Desert"), at("SSSS", "Danzig", 1977), at("SSSSS", "Northern Dancer", 1961),
+    at("D", "Could it be Love"), at("DS", "War Front"), at("DSS", "Danzig", 1977), at("DSSS", "Northern Dancer", 1961),
+    at("DD", "Playa Maya"), at("DDSSS", "Danzig", 1977), at("DDS", "Arch"),
+    at("SD", "Zenda"), at("DDD", "Danzig", 1950),
+  ];
+  const lines = inbreedingOf(ancestors);
+  assert.deepEqual(lines.map((l) => `${l.ancestor}: ${l.crosses_text}`), ["Danzig: 4S X 3D X 5D", "Northern Dancer: 5S X 4D"]);
+  assert.deepEqual(lines[0].crosses, [{ generation: 4, side: "S" }, { generation: 3, side: "D" }, { generation: 5, side: "D" }]);
+  assert.deepEqual(inbreedingOf([at("S", "Frankel"), at("D", "Kind")]), []);
+});
+
+test("the mating fixture's grid gives its inbreeding as lines, none of them blank", () => {
+  const p = parseGrid(readFileSync(new URL("./fixtures/new-grid-4x4-mating.html", import.meta.url), "utf8"), { generations: 4 });
+  assert.ok(Array.isArray(p.inbreeding));
+  for (const l of p.inbreeding) assert.match(l.crosses_text, /^\d[SD]( X \d[SD])+$/);
 });

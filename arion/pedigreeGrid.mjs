@@ -248,6 +248,34 @@ export function parseInbreeding(html) {
 }
 
 /**
+ * The inbreeding in a grid, in Equineline's shape: every ancestor met more
+ * than once, its crosses by generation (the parents are 1) and side, sire's
+ * side first, nearest first on each side, as "4S X 3D". The new grid lists none of its own (17 December
+ * 2026: Circios, Kingman x Could It Be Love, carries Danzig 4S X 3D, and the
+ * Pedigree page read the empty list as "None through the fifth cross").
+ * The same name with a different foaling year is a different horse.
+ */
+export function inbreedingOf(ancestors = []) {
+  const seen = new Map();
+  for (const a of ancestors) {
+    if (!a?.name || !/^[SD]+$/.test(a.path ?? "")) continue;
+    const key = `${normaliseName(a.name)}|${a.foaling_year ?? ""}`;
+    if (!seen.has(key)) seen.set(key, { ancestor: a.name, crosses: [] });
+    seen.get(key).crosses.push({ generation: a.path.length, side: a.path[0], path: a.path });
+  }
+  const lines = [...seen.values()].filter((l) => l.crosses.length > 1);
+  for (const l of lines) l.crosses.sort((x, y) => (x.side === y.side ? x.generation - y.generation || x.path.localeCompare(y.path) : x.side === "S" ? -1 : 1));
+  const closest = (l) => Math.min(...l.crosses.map((c) => c.generation));
+  return lines
+    .sort((x, y) => closest(x) - closest(y) || y.crosses.length - x.crosses.length)
+    .map((l) => ({
+      ancestor: l.ancestor,
+      crosses: l.crosses.map(({ generation, side }) => ({ generation, side })),
+      crosses_text: l.crosses.map((c) => `${c.generation}${c.side}`).join(" X "),
+    }));
+}
+
+/**
  * The whole page. Throws when it does not read as five full generations:
  * a page that is not the grid, or a grid Arion cut short, must not be filed
  * as a chart.
@@ -259,8 +287,8 @@ export function parseGrid(html, { generations = 5 } = {}) {
     const words = { 4: "four", 5: "five", 6: "six", 7: "seven" }[generations] ?? String(generations);
     throw new Error(`Arion's page did not read as a ${words}-generation grid (${ancestors.length} ancestors, ${perGeneration.join("/")} by generation)`);
   }
-  // the new grid lists no inbreeding lines of its own: the site works them out from the names
-  const inbreeding = isNewGrid(html) ? [] : parseInbreeding(html);
+  // the new grid lists no inbreeding of its own, so it is worked out from the grid
+  const inbreeding = isNewGrid(html) ? inbreedingOf(ancestors) : parseInbreeding(html);
   return {
     subject: isNewGrid(html) ? parseNewSubject(html) : parseSubject(html),
     ancestors,

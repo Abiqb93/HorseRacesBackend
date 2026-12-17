@@ -212,6 +212,32 @@ export const searchHorses = ({ env = process.env, launch, kind = "named", name =
     return { stage: "dam", sire: chosen, sires: among, candidates: await suggestions(page, BOXES.mare, dam) };
   }, { env, ...(launch ? { launch } : {}) });
 
+/**
+ * A look at the site for the diagnostic routes, free: sign in and run one
+ * search, and with a report given, choose the horse found and that report and
+ * read the price Purchase Report states. It never presses Purchase Report.
+ */
+export async function siteCheck({ env = process.env, launch, kind = "named", name = "", sire = "", dam = "", year = null, report = null } = {}) {
+  const at = Date.now();
+  const found = await searchHorses({ env, launch, kind, name, sire, dam });
+  const out = { ok: true, stage: found.stage, candidates: found.candidates.map((c) => c.label), sire: found.sire?.label ?? null, took: { search: Date.now() - at } };
+  if (!report) return out;
+  const horse = found.stage === "sire" ? null : (year && found.candidates.find((c) => c.year === Number(year))) || found.candidates[0];
+  if (!horse) return { ...out, ok: false, stage: "menu", why: "Arion listed no horse to choose the report for" };
+  const menuAt = Date.now();
+  const price = await withSession(async (page) => {
+    await chooseSubject(page, kind);
+    if (kind === "theoretical") {
+      await chooseHorse(page, BOXES.sire, sire || found.sire.name, found.sire);
+      await chooseHorse(page, BOXES.mare, dam || horse.name, horse);
+    } else {
+      await chooseHorse(page, kind === "dam" ? BOXES.dam : BOXES.horse, (kind === "dam" ? dam : name) || horse.name, horse);
+    }
+    return (await chooseReport(page, report.arion ?? report.label)).price;
+  }, { env, ...(launch ? { launch } : {}) });
+  return { ...out, horse: horse.label, report: report.label, price, listed: report.credits ?? null, took: { ...out.took, menu: Date.now() - menuAt } };
+}
+
 /* ------------------------------------------------------------ a report */
 
 /** The report ids the page links to now. */
