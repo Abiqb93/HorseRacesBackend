@@ -91,7 +91,7 @@ export const reportIdsIn = (hrefs = []) =>
 /**
  * The pedigree a grid's page embeds: the page fills its frame by script from
  * `const encoded = '<base64>'`. Returns the document, with the subject from
- * the page's subtitle set in a meta tag so the grid reader can tell whose it
+ * the page's subtitle (or, for a named horse, its heading) set in a meta tag so the grid reader can tell whose it
  * is, or null when the page holds no such script.
  */
 export function embeddedReport(html) {
@@ -99,8 +99,12 @@ export function embeddedReport(html) {
   const m = page.match(/const\s+encoded\s*=\s*'([A-Za-z0-9+/=]+)'/);
   if (!m) return null;
   const inner = Buffer.from(m[1], "base64").toString("utf8");
-  const subtitle = page.match(/<div class="subtitle">([\s\S]*?)<\/div>/i)?.[1]?.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim() ?? null;
-  const report = page.match(/<div class="eyebrow">([\s\S]*?)<\/div>/i)?.[1]?.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim() ?? null;
+  const textIn = (re) => page.match(re)?.[1]?.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim() || null;
+  // A mating's page heads itself THEORETICAL HORSE with the pair in its
+  // subtitle; a named horse's page has no subtitle and heads itself with the horse.
+  const heading = textIn(/<h1\b[^>]*>([\s\S]*?)<\/h1>/i);
+  const subtitle = textIn(/<div class="subtitle">([\s\S]*?)<\/div>/i) ?? (heading && !/^theoretical horse$/i.test(heading) ? heading : null);
+  const report = textIn(/<div class="eyebrow">([\s\S]*?)<\/div>/i);
   const metas = [
     subtitle ? `<meta name="arion-subject" content="${subtitle.replace(/"/g, "&quot;")}">` : "",
     report ? `<meta name="arion-report" content="${report.replace(/"/g, "&quot;")}">` : "",
