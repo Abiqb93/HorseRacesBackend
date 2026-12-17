@@ -87,3 +87,15 @@ test("a grid's page gives up the pedigree it embeds, with its subject kept for t
   assert.equal(p.subject.name, "Frankel");
   assert.equal(embeddedReport("<html><body>no report</body></html>"), null);
 });
+
+test("a named horse's grid page gives its subject in its heading", () => {
+  const inner = readFileSync(new URL("./fixtures/new-grid-4x4-mating.html", import.meta.url), "utf8").replace(/<meta name="arion-[^>]*>/g, "");
+  // the page's head as Arion served it for report 19762, 18 December 2026
+  const page = `<!doctype html><html><head></head><body><header class="hero"><div class="wrap"><div class="eyebrow">4x4 Pedigree Grid</div>
+    <h1 class="serif">CIRCIOS (IRE) 2022</h1><div class="meta-row"><div class="meta-line">Compiled <strong>18 December 2026</strong></div></div></div></header>
+    <script>(function(){ const encoded = '${Buffer.from(inner, "utf8").toString("base64")}'; })();</script></body></html>`;
+  const got = embeddedReport(page);
+  assert.match(got, /<meta name="arion-subject" content="CIRCIOS \(IRE\) 2022">/);
+  const p = parseGrid(got, { generations: 4 });
+  assert.deepEqual([p.subject.name, p.subject.country, p.subject.year], ["Circios", "IRE", 2022]);
+});
