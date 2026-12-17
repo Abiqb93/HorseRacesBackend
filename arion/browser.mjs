@@ -387,7 +387,7 @@ export async function probe({ env = process.env, launch = launchChromium, name =
         out.sent = await signIn(page, user, password);
       }
       const after = await signedIn(page);
-      if (out.sent?.posted && !after.yes) noteRefused(env, after.failure);
+      if (out.sent?.posted && !after.yes && refusedHere(page, after)) noteRefused(env, after.failure);
       out.loggedIn = after.yes;
       out.greeting = after.greeting;
       out.landed = new URL(page.url()).pathname;
@@ -549,7 +549,7 @@ export async function reportProbe({ env = process.env, mode = "after", kind = "t
         const sent = await signIn(page, env.ARION_USERNAME, env.ARION_PASSWORD);
         const after = await signedIn(page);
         if (sent?.posted && !after.yes) {
-          noteRefused(env, after.failure);
+          if (refusedHere(page, after)) noteRefused(env, after.failure);
           return { ok: false, why: `Arion refused your login${after.failure ? `: ${after.failure}` : ""}`, steps };
         }
       }
@@ -816,7 +816,12 @@ async function keptBrowser({ env, launch }) {
     try {
       const context = await browser.newContext(contextFor(browser));
       const page = await context.newPage();
-      const captured = await keepReportFiles(page);
+      // No request interception on the kept page: with a route set, Arion's
+      // new site lost its session after any search it found nothing for, and
+      // no sign-in on that page would hold again (17 December 2026, two runs
+      // in two). The new site's reports are fetched by their address with the
+      // session instead (site.mjs reportFiles).
+      const captured = new Map();
       kept = { browser, page, info: { chromium: chosen, version: browser.version() }, timer: null, showing: null, captured };
     } catch (err) {
       await browser.close().catch(() => {});
@@ -887,6 +892,15 @@ export function noteRefused(env, why, now = Date.now) {
   refused = { login: loginOf(env), until: now() + REFUSED_PAUSE_MS, why: why ?? null };
 }
 
+/**
+ * Did Arion refuse the login, as Arion says it: an error on the form, or the
+ * post landing back on the login page. A login Arion took and sent on to the
+ * pedigrees page is not a refusal, whatever that page then shows (17 December
+ * 2026: a sign-in answered 302 to /reports/pedigrees read as signed out a
+ * moment later, and was held for a day as a wrong password).
+ */
+export const refusedHere = (page, after = {}) => Boolean(after.failure) || /\/account\/login/i.test(String(page.url?.() ?? ""));
+
 /** When a refused login may be tried again, or null; for /api/arion/status. */
 export const loginPausedUntil = (now = Date.now()) => (refused && now < refused.until ? new Date(refused.until).toISOString() : null);
 
@@ -938,17 +952,29 @@ export async function withSession(fn, { env = process.env, launch = launchChromi
   try {
     const { page } = s;
     if (!stay || !onReports(page)) await reloadReports(page, s);
-    if (!(await signedIn(page)).yes) {
+    // Arion's sessions drop now and then on their own: a login it took and
+    // sent on can read signed out a moment later. A login Arion takes cannot
+    // lock the account, so one it takes is tried up to three times; a login
+    // it refuses, never twice.
+    for (let tries = 1; !(await signedIn(page)).yes; tries += 1) {
       s.showing = null;
       const sent = await signIn(page, env.ARION_USERNAME, env.ARION_PASSWORD);
       if (sent && sent.posted === false) throw notSent(sent);
       const after = await signedIn(page);
-      if (!after.yes) {
+      if (after.yes) break;
+      if (refusedHere(page, after)) {
         noteRefused(env, after.failure, now);
         throw new ArionError(`Arion refused your login${after.failure ? `: ${after.failure}` : ""}`, { status: 401, code: "login" });
       }
-      refused = null;
+      await reloadReports(page, s);
+      if (tries >= 3 && !(await signedIn(page)).yes) {
+        throw new ArionError(
+          "Arion accepted the login three times but showed this session signed out each time. The account may be signed in somewhere else at the same time; try again in a moment.",
+          { status: 503, code: "signed-out" },
+        );
+      }
     }
+    refused = null;
     // Arion sends a fresh login to /Home.aspx whatever asked for it
     if (!onReports(page)) await reloadReports(page, s);
     const out = await fn(page, s.info, s);
@@ -1338,7 +1364,7 @@ export function frameFor(frames = [], id) {
  * screen — a pedigree is wider than A4, and paper sizes would cut it up — or
  * null when it shows a login, or next to nothing.
  */
-async function printed(p, { name, url }) {
+export async function printed(p, { name, url }) {
   const looks = await p.evaluate(() => ({
     words: (document.body?.textContent ?? "").replace(/\s+/g, " ").trim().length,
     login: Boolean(document.querySelector('input[type="password"]')),

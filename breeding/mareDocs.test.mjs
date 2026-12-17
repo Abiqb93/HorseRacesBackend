@@ -28,6 +28,18 @@ test("her rows: her own name only, never a theoretical mating, the first of each
   assert.deepEqual(savedFor(LIST, ""), []);
 });
 
+test("the new site's list: Tattersalls style is her Tatts page, and a mating that names her is not hers", () => {
+  // as Arion's new list words them, 17 December 2026
+  assert.equal(kindOf(["Carolina Jetstream (GB) 2022", "Catalogue Style Pedigree", "Tattersalls style", "17/12/2026"]), "tatts");
+  const listed = [
+    { label: "Kingman (GB) 2011 x Carolina Jetstream (GB) 2022 · Catalogue Style Pedigree · Tattersalls style", cells: ["Kingman (GB) 2011 x Carolina Jetstream (GB) 2022", "Catalogue Style Pedigree", "Tattersalls style", "17/12/2026"], open: { token: "m" } },
+    { label: "Carolina Jetstream (GB) 2022 · Catalogue Style Pedigree · Tattersalls style", cells: ["Carolina Jetstream (GB) 2022", "Catalogue Style Pedigree", "Tattersalls style", "17/12/2026"], open: { token: "c" } },
+  ];
+  assert.deepEqual(savedFor(listed, "Carolina Jetstream"), [
+    { kind: "tatts", label: "Carolina Jetstream (GB) 2022 · Catalogue Style Pedigree · Tattersalls style", expires: "17/12/2026", token: "c" },
+  ]);
+});
+
 function fake() {
   const rows = new Map();
   const runQuery = async (sql, p) => {

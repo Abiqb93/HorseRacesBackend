@@ -343,7 +343,7 @@ const CREDS = { ARION_USERNAME: "desk", ARION_PASSWORD: "pw" };
  * "signed in?" from a flag, and turns a posted login into a session. It counts
  * what was launched, loaded and logged in, which is what these tests are about.
  */
-function fakeLauncher({ acceptLogin = true, form = { posted: true } } = {}) {
+function fakeLauncher({ acceptLogin = true, form = { posted: true }, landed = null } = {}) {
   const seen = { launched: [], loads: 0, logins: 0, signedIn: false, routes: [] };
   const launch = async () => {
     let url = "about:blank";
@@ -358,6 +358,8 @@ function fakeLauncher({ acceptLogin = true, form = { posted: true } } = {}) {
         if (arg?.forms) {
           seen.logins += 1;
           if (!form.posted) return form;
+          // where Arion sent the post: back to its login page, or on
+          if (landed) url = landed;
           if (acceptLogin) seen.signedIn = true;
           return form;
         }
@@ -459,6 +461,19 @@ test("a refused login is said, and the browser is not kept", async () => {
   assert.equal(seen.launched[0].closed, true);
   assert.equal(sessionKept(), false);
   clearRefusal();
+});
+
+test("a login Arion takes and sends on is never held as a refusal, even when the page then reads signed out", async () => {
+  await closeSession();
+  clearRefusal();
+  const { launch, seen } = fakeLauncher({ acceptLogin: false, landed: `https://www.arion.co.nz${REPORTS_PATH}` });
+  await assert.rejects(withSession(async () => {}, { env: CREDS, launch }), (e) => e.code === "signed-out" && e.status === 503 && !/refused/.test(e.message));
+  assert.equal(seen.logins, 3, "an accepted login is tried three times in the one job");
+  assert.equal(loginPausedUntil(), null, "no hold: the password was right");
+  // so the next job tries again at once
+  await assert.rejects(withSession(async () => {}, { env: CREDS, launch }), (e) => e.code === "signed-out");
+  assert.equal(seen.logins, 6);
+  await closeSession();
 });
 
 test("a refused login is not tried again for the pause, unless the login changes", async () => {
@@ -848,14 +863,14 @@ test("a read a navigation took away is read again, and any other failure is not"
   await assert.rejects(steadily(page, async () => { throw new Error("Timeout 30000ms exceeded"); }), /Timeout/);
 });
 
-test("the kept browser keeps copies of report files from its first job", async () => {
+test("the kept browser sets no request interception: with one, Arion's new site lost its session", async () => {
+  // 17 December 2026: a route on the kept page, after a search Arion found
+  // nothing for, left the page signed out for good, in two runs of two
   await closeSession();
   const { launch, seen } = fakeLauncher();
   await withSession(async () => {}, { env: CREDS, launch });
   await withSession(async () => {}, { env: CREDS, launch });
-  // once, for the browser's life, not once a job
-  assert.equal(seen.routes.length, 1);
-  assert.equal(String(seen.routes[0].pattern), String(/\/files\/reports\//i));
+  assert.equal(seen.routes.length, 0);
   await closeSession();
 });
 

@@ -1,0 +1,467 @@
+<head><meta name="arion-subject" content="Starspangledbanner (AUS) 2006 × Circios (IRE) 2022"><meta name="arion-report" content="4x4 Pedigree Grid"><meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@0,400;0,500;0,600&family=Lora:wght@0,500;0,600&display=swap" rel="stylesheet">
+    <style>
+            /* Arion warm palette. This document is stored as a standalone blob and shown in an
+                       iframe, so everything it needs is here — no relative stylesheet, no Bootstrap,
+                       no local font files. The only external is Google Fonts, which is absolute. */
+            :root {
+                --slate-50: #F9F9F7;
+                --slate-100: #F2F1ED;
+                --slate-200: #E1E0D9;
+                --slate-300: #C9C7BB;
+                --slate-400: #A6A499;
+                --slate-500: #898781;
+                --slate-600: #52514E;
+                --slate-800: #0B0B0B;
+                --blue-600: #2A78D6;
+                --background-color: #F9F9F7;
+                --form-bg-color: #FCFCFB;
+                --text-color: #0B0B0B;
+                --text-muted-lt: #898781;
+                --text-muted-dk: #52514E;
+                --border-soft: rgba(11, 11, 11, 0.10);
+                --ped-sire-bg: #E7EFFA;
+                --ped-sire-fg: #184F95;
+                --ped-sire-line: #2A78D6;
+                --ped-dam-bg: #FAEAF0;
+                --ped-dam-fg: #8A2D52;
+                --ped-dam-line: #C4577F;
+                --font-heading: "Lora", Georgia, serif;
+                --font-body: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+                --radius-md: 8px;
+                --radius-lg: 12px;
+                --pg-row-h: 26px;
+                --pg-cell-rule: rgba(11, 11, 11, 0.07);
+                --pg-col-rule: rgba(11, 11, 11, 0.12);
+                --pg-half-rule: #52514E;
+                --pg-half-weight: 2px;
+            }
+
+            * {
+                box-sizing: border-box;
+            }
+
+            body {
+                margin: 0;
+                padding: 0;
+                background: var(--background-color);
+                color: var(--text-color);
+                font-family: var(--font-body);
+                font-size: 14px;
+                line-height: 19.6px;
+            }
+
+            .pg-doc {
+                padding: 18px 20px 28px;
+            }
+
+            /* ── Root ────────────────────────────────────────────────────────── */
+            .pedigree-grid {
+                max-width: 1640px;
+                margin: 0 auto;
+            }
+
+            /* ── Cross duplications toggle ───────────────────────────────────
+                       No script in this document, so the switch is a real checkbox the CSS
+                       reads through sibling selectors. Checked shows every repeated ancestor;
+                       unchecked leaves only those crossing both halves. */
+            .pg-cross-input {
+                position: absolute;
+                opacity: 0;
+                width: 0;
+                height: 0;
+                pointer-events: none;
+            }
+
+            .pg-toolbar {
+                display: flex;
+                align-items: center;
+                justify-content: flex-end;
+                margin: 0 0 10px;
+            }
+
+            .pg-switch {
+                display: inline-flex;
+                align-items: center;
+                gap: 9px;
+                cursor: pointer;
+                padding: 6px 12px;
+                background: var(--form-bg-color);
+                border: 1px solid var(--border-soft);
+                border-radius: 999px;
+                font-size: 12.5px;
+                color: var(--text-muted-dk);
+                user-select: none;
+            }
+
+                .pg-switch .track {
+                    width: 32px;
+                    height: 18px;
+                    border-radius: 999px;
+                    background: var(--slate-400);
+                    position: relative;
+                    flex: none;
+                }
+
+                    .pg-switch .track::after {
+                        content: "";
+                        position: absolute;
+                        top: 2px;
+                        left: 2px;
+                        width: 14px;
+                        height: 14px;
+                        border-radius: 50%;
+                        background: #FFFFFF;
+                    }
+
+            .pg-cross-input:checked ~ .pg-toolbar .track {
+                background: var(--blue-600);
+            }
+
+                .pg-cross-input:checked ~ .pg-toolbar .track::after {
+                    left: 16px;
+                }
+
+            /* The switch carries both labels; only the one matching the checkbox shows.
+                       Checked (the default) is ON. */
+            .pg-switch-on {
+                display: none;
+            }
+
+            .pg-switch-off {
+                display: inline;
+            }
+
+            .pg-cross-input:checked ~ .pg-toolbar .pg-switch-on {
+                display: inline;
+            }
+
+            .pg-cross-input:checked ~ .pg-toolbar .pg-switch-off {
+                display: none;
+            }
+
+            .pg-cross-input:focus-visible ~ .pg-toolbar .pg-switch {
+                outline: 2px solid var(--blue-600);
+                outline-offset: 2px;
+            }
+
+            /* ── Frame ───────────────────────────────────────────────────────── */
+            .pg-frame {
+                background: var(--form-bg-color);
+                border: 1px solid var(--border-soft);
+                border-radius: var(--radius-lg);
+                overflow: hidden;
+            }
+
+            .pg-genhead {
+                display: grid;
+                align-items: center;
+                background: var(--slate-100);
+                border-bottom: 1px solid var(--border-soft);
+            }
+
+                .pg-genhead span {
+                    padding: 7px 8px;
+                    font-size: 10.5px;
+                    font-weight: 600;
+                    letter-spacing: 0.06em;
+                    text-transform: uppercase;
+                    color: var(--text-muted-dk);
+                    border-left: 1px solid var(--pg-col-rule);
+                    white-space: nowrap;
+                    overflow: hidden;
+                    text-overflow: ellipsis;
+                }
+
+                    .pg-genhead span:first-child {
+                        border-left: 0;
+                    }
+
+            .pg-grid {
+                display: grid;
+            }
+
+            .pg-sidelabel {
+                display: flex;
+                align-items: center;
+                justify-content: center;
+                writing-mode: vertical-rl;
+                transform: rotate(180deg);
+                font-size: 10px;
+                font-weight: 600;
+                letter-spacing: 0.14em;
+                text-transform: uppercase;
+                color: var(--text-muted-lt);
+                background: var(--slate-100);
+                border-right: 1px solid var(--pg-col-rule);
+            }
+
+            /* ── Cells ───────────────────────────────────────────────────────── */
+            .pg-cell {
+                display: flex;
+                flex-direction: column;
+                justify-content: center;
+                padding: 2px 8px 2px 11px;
+                border-bottom: 1px solid var(--pg-cell-rule);
+                border-left: 1px solid var(--pg-col-rule);
+                overflow: hidden;
+                position: relative;
+            }
+
+                .pg-cell[data-lastrow="1"] {
+                    border-bottom: 0;
+                }
+
+                .pg-cell[data-band="1"] {
+                    background: rgba(226, 224, 214, 0.20);
+                }
+
+                /* The heavy rule dividing the sire half from the dam half. Every column has a
+                           cell starting on this row, so the border runs unbroken across the chart. */
+                .pg-cell[data-halfstart="1"] {
+                    border-top: var(--pg-half-weight) solid var(--pg-half-rule);
+                }
+
+                /* The feed supplies its own cell markup. Its inline background carries the
+                       inbreeding marker, which the outer cell restyles in the warm palette — so the
+                       raw colour is cleared here rather than allowed through. */
+                .pg-cell .stnd,
+                .pg-cell .talt {
+                    background: transparent !important;
+                    color: inherit;
+                    font-size: 11px;
+                    font-weight: 400;
+                    line-height: 1.35;
+                    overflow: hidden;
+                }
+
+                    /* First line of a cell is the horse name; anything after a break is the year,
+                           record and progeny counts. ::first-line lifts the name without the renderer
+                           having to take the feed markup apart. */
+                    .pg-cell .stnd::first-line,
+                    .pg-cell .talt::first-line {
+                        font-size: 12.5px;
+                        font-weight: 600;
+                    }
+
+                    .pg-cell .stnd b {
+                        font-weight: 600;
+                    }
+
+                /* The last generation gets one grid row per cell — 15px at seven generations —
+                       which the default padding and 1.35 line height overflow, clipping the name at
+                       the baseline. Deep cells drop the vertical padding and tighten the line box so
+                       the text fits without making the chart taller. */
+                .pg-cell[data-deep="1"] {
+                    padding-top: 0;
+                    padding-bottom: 0;
+                }
+
+                    .pg-cell[data-deep="1"] .stnd,
+                    .pg-cell[data-deep="1"] .talt {
+                        line-height: 1.2;
+                    }
+
+                        .pg-cell[data-deep="1"] .stnd::first-line,
+                        .pg-cell[data-deep="1"] .talt::first-line {
+                            font-size: 11px;
+                            font-weight: 500;
+                        }
+
+                /* Family number, right-aligned by the feed, parked in the cell corner. */
+                .pg-cell > div[style*="text-align:right"] {
+                    position: absolute;
+                    right: 6px;
+                    top: 3px;
+                    font-size: 10px;
+                    color: var(--slate-400);
+                    font-variant-numeric: tabular-nums;
+                }
+
+                /* The family number belongs after the last generation. Its cells are a
+                       single row, too short for the corner position, so there it sits on
+                       the name's line at the right edge, and the name stops short of it. */
+                .pg-cell[data-deep="1"] > div[style*="text-align:right"] {
+                    top: 50%;
+                    transform: translateY(-50%);
+                    line-height: 1;
+                }
+
+                    .pg-cell[data-deep="1"]:has(> div[style*="text-align:right"]) .stnd,
+                    .pg-cell[data-deep="1"]:has(> div[style*="text-align:right"]) .talt {
+                        padding-right: 22px;
+                    }
+
+                /* ── Repeated ancestors ──────────────────────────────────────────── */
+                .pg-cell[data-mark="m"] {
+                    background: var(--ped-sire-bg);
+                    box-shadow: inset 3px 0 0 var(--ped-sire-line);
+                }
+
+                    .pg-cell[data-mark="m"] .stnd {
+                        color: var(--ped-sire-fg);
+                    }
+
+                .pg-cell[data-mark="f"] {
+                    background: var(--ped-dam-bg);
+                    box-shadow: inset 3px 0 0 var(--ped-dam-line);
+                }
+
+                    .pg-cell[data-mark="f"] .stnd {
+                        color: var(--ped-dam-fg);
+                    }
+
+            .pg-cross-input:not(:checked) ~ .pg-frame .pg-cell[data-mark][data-cross="0"] {
+                background: transparent;
+                box-shadow: none;
+            }
+
+                .pg-cross-input:not(:checked) ~ .pg-frame .pg-cell[data-mark][data-cross="0"] .stnd {
+                    color: inherit;
+                }
+
+            .pg-cross-input:not(:checked) ~ .pg-foot .dup-row[data-cross="0"] b,
+            .pg-cross-input:not(:checked) ~ .pg-foot .dup-row[data-cross="0"] span {
+                color: var(--text-muted-lt);
+            }
+
+            /* ── Footer ──────────────────────────────────────────────────────── */
+            .pg-foot {
+                display: flex;
+                flex-wrap: wrap;
+                gap: 36px;
+                align-items: flex-start;
+                margin-top: 16px;
+                padding: 14px 18px;
+                background: var(--form-bg-color);
+                border: 1px solid var(--border-soft);
+                border-radius: var(--radius-md);
+            }
+
+                .pg-foot h2 {
+                    margin: 0 0 6px;
+                    font-family: var(--font-body);
+                    font-size: 10.5px;
+                    font-weight: 600;
+                    letter-spacing: 0.08em;
+                    text-transform: uppercase;
+                    color: var(--text-muted-dk);
+                }
+
+            .dup-list {
+                display: flex;
+                flex-direction: column;
+                gap: 3px;
+            }
+
+            .dup-gap {
+                height: 11px;
+            }
+
+            .dup-row {
+                font-size: 12.5px;
+                font-variant-numeric: tabular-nums;
+            }
+
+                .dup-row b {
+                    font-weight: 600;
+                }
+
+                .dup-row[data-sex="m"] b {
+                    color: var(--ped-sire-fg);
+                }
+
+                .dup-row[data-sex="f"] b {
+                    color: var(--ped-dam-fg);
+                }
+
+                .dup-row span {
+                    color: var(--text-muted-dk);
+                }
+
+            .legend {
+                display: flex;
+                flex-direction: column;
+                gap: 5px;
+                font-size: 12px;
+                color: var(--text-muted-dk);
+            }
+
+                .legend i {
+                    display: inline-block;
+                    width: 22px;
+                    height: 11px;
+                    border-radius: 2px;
+                    vertical-align: -1px;
+                    margin-right: 7px;
+                }
+
+            .swatch-sire {
+                background: var(--ped-sire-bg);
+                box-shadow: inset 3px 0 0 var(--ped-sire-line);
+            }
+
+            .swatch-dam {
+                background: var(--ped-dam-bg);
+                box-shadow: inset 3px 0 0 var(--ped-dam-line);
+            }
+
+            .swatch-half {
+                background: var(--pg-half-rule);
+                height: 2px !important;
+            }
+
+            /* ── Expanded ────────────────────────────────────────────────────
+                       The interactive shell adds this class to the document element when the
+                       reader expands the chart to the browser window. The reading measure the
+                       grid holds inside the report page is the thing being escaped, so it is
+                       the thing lifted here. */
+            html.pg-expanded .pedigree-grid {
+                max-width: none;
+            }
+
+            html.pg-expanded .pg-doc {
+                padding: 10px 12px 16px;
+            }
+
+            /* ── Print ───────────────────────────────────────────────────────── */
+            @media print {
+                body {
+                    background: #FFFFFF;
+                }
+
+                .pg-doc {
+                    padding: 0;
+                }
+
+                .pg-toolbar {
+                    display: none;
+                }
+
+                .pg-frame,
+                .pg-foot {
+                    border-color: var(--slate-300);
+                    break-inside: avoid;
+                }
+
+                .pg-cell,
+                .pg-genhead span,
+                .pg-sidelabel {
+                    -webkit-print-color-adjust: exact;
+                    print-color-adjust: exact;
+                }
+            }
+    </style></head>
+<body><div class="pg-doc"><div class="pedigree-grid" style="--pg-row-h:30px"><input type="checkbox" id="pg-cross" class="pg-cross-input" checked>
+
+        <div class="pg-toolbar"><label class="pg-switch" for="pg-cross"><span class="track"></span>
+                <span class="pg-switch-off">Cross Duplications Only</span>
+                <span class="pg-switch-on">All Duplications</span></label></div>
+
+        <div class="pg-frame"><div class="pg-genhead" style="grid-template-columns:26px 1.18fr 1.12fr 1.06fr 1.00fr;"><span></span><span>1st Gen</span><span>2nd Gen</span><span>3rd Gen</span><span>4th Gen</span></div>
+
+            <div class="pg-grid" style="grid-template-columns:26px 1.18fr 1.12fr 1.06fr 1.00fr;grid-template-rows:repeat(16,var(--pg-row-h));"><div class="pg-sidelabel" style="grid-column:1;grid-row:1 / 9">Sire line</div>
+                <div class="pg-sidelabel" style="grid-column:1;grid-row:9 / -1">Dam line</div><div class="pg-cell" style="grid-column:2;grid-row:1 / span 8" data-gen="1" data-band="0" data-deep="0" data-horse="starspangledbanner" data-name="Starspangledbanner" data-sex="m"><div class="stnd">Starspangledbanner<br/>Ch. 2006<br />GW 7 wins<br/>f:1168 r:1029 w:110 SW:68</div></div><div class="pg-cell" style="grid-column:3;grid-row:1 / span 4" data-gen="2" data-band="1" data-deep="0" data-horse="choisir" data-name="Choisir" data-sex="m"><div class="stnd">Choisir<br/>Ch. 1999<br />GW 7 wins<br/>f:2218 r:1959 w:192 SW:104</div></div><div class="pg-cell" style="grid-column:4;grid-row:1 / span 2" data-gen="3" data-band="0" data-deep="0" data-horse="danehilldancer" data-name="Danehill Dancer" data-sex="m"><div class="stnd">Danehill Dancer</div></div><div class="pg-cell" style="grid-column:5;grid-row:1 / span 1" data-gen="4" data-band="1" data-deep="1" data-horse="danehill" data-name="Danehill" data-sex="m"><div class="stnd">Danehill</div><div style="text-align:right">2</div></div><div class="pg-cell" style="grid-column:5;grid-row:2 / span 1" data-gen="4" data-band="1" data-deep="1" data-horse="miraadonde" data-name="Mira Adonde" data-sex="f"><div class="stnd">Mira Adonde</div><div style="text-align:right">22</div></div><div class="pg-cell" style="grid-column:4;grid-row:3 / span 2" data-gen="3" data-band="0" data-deep="0" data-horse="greatselection" data-name="Great Selection" data-sex="f"><div class="stnd">Great Selection</div></div><div class="pg-cell" style="grid-column:5;grid-row:3 / span 1" data-gen="4" data-band="1" data-deep="1" data-horse="lunchtime" data-name="Lunchtime" data-sex="m"><div class="stnd">Lunchtime</div><div style="text-align:right">7</div></div><div class="pg-cell" style="grid-column:5;grid-row:4 / span 1" data-gen="4" data-band="1" data-deep="1" data-horse="pensivemood" data-name="Pensive Mood" data-sex="f"><div class="stnd">Pensive Mood</div><div style="text-align:right">8</div></div><div class="pg-cell" style="grid-column:3;grid-row:5 / span 4" data-gen="2" data-band="1" data-deep="0" data-horse="goldanthem" data-name="Gold Anthem" data-sex="f"><div class="stnd">Gold Anthem<br/>Ch. 1999<br />SP 2 wins<br/>f:16 r:14 w:3 SW:1</div></div><div class="pg-cell" style="grid-column:4;grid-row:5 / span 2" data-gen="3" data-band="0" data-deep="0" data-horse="madeofgold" data-name="Made Of Gold" data-sex="m"><div class="stnd">Made Of Gold</div></div><div class="pg-cell" style="grid-column:5;grid-row:5 / span 1" data-gen="4" data-band="1" data-deep="1" data-horse="greenforest" data-name="Green Forest" data-sex="m"><div class="stnd">Green Forest</div><div style="text-align:right">8</div></div><div class="pg-cell" style="grid-column:5;grid-row:6 / span 1" data-gen="4" data-band="1" data-deep="1" data-horse="vindaria" data-name="Vindaria" data-sex="f"><div class="stnd">Vindaria</div><div style="text-align:right">21</div></div><div class="pg-cell" style="grid-column:4;grid-row:7 / span 2" data-gen="3" data-band="0" data-deep="0" data-horse="nationalsong" data-name="National Song" data-sex="f"><div class="stnd">National Song</div></div><div class="pg-cell" style="grid-column:5;grid-row:7 / span 1" data-gen="4" data-band="1" data-deep="1" data-horse="vain" data-name="Vain" data-sex="m"><div class="stnd">Vain</div><div style="text-align:right">A10</div></div><div class="pg-cell" style="grid-column:5;grid-row:8 / span 1" data-gen="4" data-band="1" data-deep="1" data-horse="olympicaim" data-name="Olympic Aim" data-sex="f"><div class="stnd">Olympic Aim</div><div style="text-align:right">22</div></div><div class="pg-cell" style="grid-column:2;grid-row:9 / span 8" data-gen="1" data-band="0" data-deep="0" data-horse="circios" data-name="Circios" data-sex="f" data-halfstart="1" data-lastrow="1"><div class="stnd">Circios<br/>B. 2022<br />Wnr 1 win<br/>f:0 </div></div><div class="pg-cell" style="grid-column:3;grid-row:9 / span 4" data-gen="2" data-band="1" data-deep="0" data-horse="kingman" data-name="Kingman" data-sex="m" data-halfstart="1"><div class="stnd">Kingman<br/>B. 2011<br />GW 7 wins<br/>f:1200 r:997 w:196 SW:114</div></div><div class="pg-cell" style="grid-column:4;grid-row:9 / span 2" data-gen="3" data-band="0" data-deep="0" data-horse="invinciblespirit" data-name="Invincible Spirit" data-sex="m" data-halfstart="1"><div class="stnd">Invincible Spirit</div></div><div class="pg-cell" style="grid-column:5;grid-row:9 / span 1" data-gen="4" data-band="1" data-deep="1" data-horse="greendesert" data-name="Green Desert" data-sex="m" data-halfstart="1"><div class="stnd">Green Desert</div><div style="text-align:right">A4</div></div><div class="pg-cell" style="grid-column:5;grid-row:10 / span 1" data-gen="4" data-band="1" data-deep="1" data-horse="rafha" data-name="Rafha" data-sex="f"><div class="stnd">Rafha</div><div style="text-align:right">7</div></div><div class="pg-cell" style="grid-column:4;grid-row:11 / span 2" data-gen="3" data-band="0" data-deep="0" data-horse="zenda" data-name="Zenda" data-sex="f"><div class="stnd">Zenda</div></div><div class="pg-cell" style="grid-column:5;grid-row:11 / span 1" data-gen="4" data-band="1" data-deep="1" data-horse="zamindar" data-name="Zamindar" data-sex="m"><div class="stnd">Zamindar</div><div style="text-align:right">9</div></div><div class="pg-cell" style="grid-column:5;grid-row:12 / span 1" data-gen="4" data-band="1" data-deep="1" data-horse="hope" data-name="Hope" data-sex="f"><div class="stnd">Hope</div><div style="text-align:right">19</div></div><div class="pg-cell" style="grid-column:3;grid-row:13 / span 4" data-gen="2" data-band="1" data-deep="0" data-horse="coulditbelove" data-name="Could it be Love" data-sex="f" data-lastrow="1"><div class="stnd">Could it be Love<br/>B. 2015<br />SP 1 win<br/>f:3 r:3 w:2 SW:2</div></div><div class="pg-cell" style="grid-column:4;grid-row:13 / span 2" data-gen="3" data-band="0" data-deep="0" data-horse="warfront" data-name="War Front" data-sex="m"><div class="stnd">War Front</div></div><div class="pg-cell" style="grid-column:5;grid-row:13 / span 1" data-gen="4" data-band="1" data-deep="1" data-horse="danzig" data-name="Danzig" data-sex="m"><div class="stnd">Danzig</div><div style="text-align:right">7</div></div><div class="pg-cell" style="grid-column:5;grid-row:14 / span 1" data-gen="4" data-band="1" data-deep="1" data-horse="starrydreamer" data-name="Starry Dreamer" data-sex="f"><div class="stnd">Starry Dreamer</div><div style="text-align:right">4</div></div><div class="pg-cell" style="grid-column:4;grid-row:15 / span 2" data-gen="3" data-band="0" data-deep="0" data-horse="playamaya" data-name="Playa Maya" data-sex="f" data-lastrow="1"><div class="stnd">Playa Maya</div></div><div class="pg-cell" style="grid-column:5;grid-row:15 / span 1" data-gen="4" data-band="1" data-deep="1" data-horse="arch" data-name="Arch" data-sex="m"><div class="stnd">Arch</div><div style="text-align:right">A4</div></div><div class="pg-cell" style="grid-column:5;grid-row:16 / span 1" data-gen="4" data-band="1" data-deep="1" data-horse="dixieslippers" data-name="Dixie Slippers" data-sex="f" data-lastrow="1"><div class="stnd">Dixie Slippers</div><div style="text-align:right">8</div></div></div></div></div></div></body>

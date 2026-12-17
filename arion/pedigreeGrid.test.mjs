@@ -128,7 +128,7 @@ test("a mare is searched, her 5x5 made, the page read, and the payload is hers",
   assert.equal(payload.horse.sex, "Filly");
   assert.equal(payload.ancestors.length, 62);
   assert.deepEqual(calls.map((c) => c[0]), ["search", "report", "file"]);
-  assert.deepEqual(calls[1][1], { token: "a", reportId: "PED05|55#10D_a", userId: "desk", keep: true });
+  assert.deepEqual(calls[1][1], { token: "a", reportId: "grid-5", userId: "desk", keep: true });
   assert.equal(calls[2][1], "html1");
 });
 
@@ -174,7 +174,7 @@ test("a seven-generation grid reads all 254 ancestors (24 November 2026, deep li
   const { parseGrid, GRID_REPORTS, ancestorCount, byRowspan } = await import("./pedigreeGrid.mjs");
   assert.equal(ancestorCount(7), 254);
   assert.deepEqual(byRowspan(5), { 16: 1, 8: 2, 4: 3, 2: 4, 1: 5 });
-  assert.equal(GRID_REPORTS[6], "PED05|66#11D_a");
+  assert.equal(GRID_REPORTS[6], "grid-6");
   const g = parseGrid(fs.readFileSync(new URL("./fixtures/frankel-7x7.html", import.meta.url), "utf8"), { generations: 7 });
   assert.equal(g.subject.name, "Frankel");
   assert.deepEqual([1, 2, 3, 4, 5, 6, 7].map((n) => g.ancestors.filter((a) => a.generation === n).length), [2, 4, 8, 16, 32, 64, 128]);
@@ -205,4 +205,48 @@ test("a cell with a name in it after the grid is not one more ancestor", () => {
   const html = fs.readFileSync(new URL("./fixtures/frankel-7x7.html", import.meta.url), "utf8");
   const extra = html.replace(/<\/table>/i, "</table><table><tr><td>Northern Dancer (CAN) 1961</td></tr></table>");
   assert.equal(parseGrid(extra, { generations: 7 }).ancestors.length, 254);
+});
+
+/* ------------------------------------------------ the new site's grid */
+
+const NEW_GRID = readFileSync(new URL("./fixtures/new-grid-4x4-mating.html", import.meta.url), "utf8");
+
+test("the new site's grid reads as every ancestor in its place, from the row each starts on", () => {
+  // Starspangledbanner (AUS) 2006 x Circios (IRE) 2022, 4x4, bought 17 December 2026
+  const p = parseGrid(NEW_GRID, { generations: 4 });
+  assert.equal(p.ancestors.length, 30);
+  const at = (path) => p.ancestors.find((a) => a.path === path);
+  assert.equal(at("S").name, "Starspangledbanner");
+  assert.equal(at("S").foaling_year, 2006);
+  assert.equal(at("S").color, "ch");
+  assert.equal(at("S").record, "GW 7 wins");
+  assert.deepEqual(at("S").progeny, { foals: 1168, runners: 1029, winners: 110, stakes_winners: 68 });
+  assert.equal(at("D").name, "Circios");
+  assert.equal(at("DS").name, "Kingman");
+  assert.equal(at("DD").name, "Could it be Love");
+  // Danehill Dancer is by Danehill out of Mira Adonde; War Front by Danzig out of Starry Dreamer
+  assert.equal(at("SSS").name, "Danehill Dancer");
+  assert.equal(at("SSSS").name, "Danehill");
+  assert.equal(at("SSSD").name, "Mira Adonde");
+  assert.equal(at("DDS").name, "War Front");
+  assert.equal(at("DDSS").name, "Danzig");
+  assert.equal(at("DDSD").name, "Starry Dreamer");
+  // the family numbers beside the last generation are not names
+  assert.ok(p.ancestors.every((a) => /[A-Za-z]/.test(a.name)));
+  // a mating names no one horse
+  assert.equal(p.subject, null);
+  assert.deepEqual(p.inbreeding, []);
+});
+
+test("the new site's grid names its horse from the subtitle the client keeps", () => {
+  const named = NEW_GRID.replace("Starspangledbanner (AUS) 2006 × Circios (IRE) 2022", "Frankel (GB) 2008");
+  assert.deepEqual(
+    { ...parseGrid(named, { generations: 4 }).subject },
+    { name: "Frankel", country: "GB", year: 2008, colour: null, sex: null, sire: null, dam: null, damsire: null },
+  );
+});
+
+test("a new grid cut short is refused, as the old one was", () => {
+  const cut = NEW_GRID.slice(0, NEW_GRID.lastIndexOf('<div class="pg-cell"'));
+  assert.throws(() => parseGrid(cut, { generations: 4 }), /four-generation grid \(29 ancestors/);
 });
