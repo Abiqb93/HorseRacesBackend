@@ -16,7 +16,17 @@
 
 import { statSync } from "node:fs";
 
-import { ArionError, LOGIN_PATH, ORIGIN, REPORTS_PATH, decodeHtml, relayHtml } from "./client.mjs";
+import { ArionError, ORIGIN, decodeHtml, relayHtml } from "./client.mjs";
+
+/**
+ * Arion's new site (17 December 2026). The old arion.co.nz pages redirect here
+ * and then show a "we've moved" notice, so every page the browser opens is on
+ * www.arion.co.nz. ORIGIN, from the old client, still reads the file addresses
+ * the old report flow named, until that flow is rebuilt.
+ */
+export const SITE = "https://www.arion.co.nz";
+export const REPORTS_PATH = "/reports/pedigrees";
+export const LOGIN_PATH = "/Account/Login";
 
 /** ASP.NET writes a control's name with $ and its id with _. */
 export const idOf = (name) => `#${String(name).replace(/\$/g, "_")}`;
@@ -74,13 +84,23 @@ export async function launchChromium({ env = process.env } = {}) {
 const VIEWPORT = { width: 1280, height: 900 };
 
 /**
+ * The page settings every Arion browser opens with. The new site answers a
+ * browser that calls itself HeadlessChrome with its "we've moved" notice, on
+ * every page, so the browser gives the plain Chrome signature of its version.
+ */
+export const contextFor = (browser) => ({
+  viewport: VIEWPORT,
+  userAgent: `Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${browser.version?.() ?? "132.0.0.0"} Safari/537.36`,
+});
+
+/**
  * One Chromium, launched for one job and closed after it. The diagnostic's:
  * it must see Arion from cold, and must not disturb the browser jobs keep.
  */
 export async function withBrowser(fn, { env = process.env, launch = launchChromium } = {}) {
   const { browser, chosen } = await launch({ env });
   try {
-    const context = await browser.newContext({ viewport: VIEWPORT });
+    const context = await browser.newContext(contextFor(browser));
     const page = await context.newPage();
     return await fn(page, { chromium: chosen, version: browser.version() });
   } finally {
@@ -188,15 +208,11 @@ export async function reportOn(page) {
 /**
  * Is there a session, as Arion itself shows it?
  *
- * Not "is a password box on screen". Arion keeps its login form in the page
- * at all times and reveals it from a Login button in the header, so a page
- * with no visible password box is a logged-OUT page just as often as a
- * logged-in one. That mistake had the probe searching as a guest and calling
- * it a session: the search worked, because Arion lets anyone search, and
- * choosing a horse then answered "Options for Not logged in users".
- *
- * The header is the honest signal: Register | Login when there is no session,
- * My Account | Logout | Hi <name> when there is.
+ * Not "is a password box missing" alone: a page can lose its form for other
+ * reasons (the "we've moved" notice has none). A session is a log out control,
+ * a log out form or a link to the account, with no password box on screen.
+ * `header` and the flags say what the page offered, so the live check shows
+ * which signal the new site gives.
  */
 export async function signedIn(page) {
   return page.evaluate(() => {
@@ -204,93 +220,140 @@ export async function signedIn(page) {
       const r = el.getBoundingClientRect();
       return r.width > 0 && r.height > 0 && getComputedStyle(el).visibility !== "hidden";
     };
-    const bits = [...document.querySelectorAll("a, input, span, div")];
-    const says = (re) => bits.some((el) => onScreen(el) && re.test((el.textContent ?? el.value ?? "").trim()));
+    const said = (el) => (el.textContent || el.value || el.getAttribute("aria-label") || "").replace(/\s+/g, " ").trim();
+    const controls = [...document.querySelectorAll("a, button, input[type=submit]")];
+    const says = (re) => controls.some((el) => onScreen(el) && re.test(said(el)));
     const text = (document.body.textContent ?? "").replace(/\s+/g, " ");
+    // the new site is ASP.NET Identity: a session shows a log out form and a
+    // link to the account; no session shows the password box
+    const logoutForm = [...document.querySelectorAll("form")].some((f) => /\/account\/logout/i.test(f.getAttribute("action") ?? ""));
+    const account = [...document.querySelectorAll("a")].some((a) => /\/account\/manage/i.test(a.getAttribute("href") ?? ""));
+    const password = [...document.querySelectorAll('input[type="password"]')].some(onScreen);
     return {
-      yes: says(/^log\s*out$/i),
-      offersLogin: says(/^log\s*in$/i),
-      greeting: (text.match(/Hi\s+[A-Za-z]+/) ?? [null])[0],
-      failure: (document.getElementById("ctl00_LoginTop_FailureText")?.textContent ?? "").trim() || null,
+      yes: (says(/^(log|sign)\s*out$/i) || logoutForm || account) && !password,
+      offersLogin: says(/^(log|sign)\s*in$/i) || password,
+      greeting: (text.match(/\b(?:Hi|Hello)\s+[A-Za-z@.]+/) ?? [null])[0],
+      failure:
+        [...document.querySelectorAll(".validation-summary-errors, .text-danger, [role=alert], .alert-danger")]
+          .filter(onScreen)
+          .map(said)
+          .filter(Boolean)
+          .join(" ")
+          .slice(0, 200) || null,
       // what the header actually offers, so the control to press is a fact
-      header: bits
-        .filter((el) => el.matches("a, input, button") && /^(log\s*in|register|log\s*out|my account)$/i.test((el.textContent ?? el.value ?? "").trim()))
-        .map((el) => ({ tag: el.tagName.toLowerCase(), id: el.id || null, href: (el.getAttribute("href") ?? "").slice(0, 90) || null, text: (el.textContent ?? el.value ?? "").trim() }))
+      header: controls
+        .filter((el) => onScreen(el) && /^(log|sign)\s*(in|out)$|^register$|account|^create a free account$/i.test(said(el)))
+        .map((el) => ({ tag: el.tagName.toLowerCase(), href: (el.getAttribute("href") ?? "").slice(0, 90) || null, text: said(el).slice(0, 40) }))
         .slice(0, 10),
+      logoutForm,
+      account,
     };
   });
 }
 
 /**
- * The login forms Arion renders, best first.
- *
- * It renders one or the other, not both: logged out, the reports page carries
- * the header's `ctl00$LoginTop` box and no inline one, which is what defeated
- * the previous attempt — it filled `lvLogin`, found nothing, and posted
- * nothing.
+ * The login form on Arion's new site: an email address and a password, posted
+ * with the page's own Sign in button. The pedigrees page carries the same form
+ * when logged out, as does /Account/Login.
  */
-export const LOGIN_FORMS = [
-  { user: "ctl00_LoginTop_UserName", password: "ctl00_LoginTop_Password", button: "ctl00$LoginTop$LoginButton" },
-  {
-    user: "ctl00_MainContentArea_lvLogin_Login1_UserName",
-    password: "ctl00_MainContentArea_lvLogin_Login1_Password",
-    button: "ctl00$MainContentArea$lvLogin$Login1$LoginButton",
-  },
-];
+export const LOGIN_FORMS = [{ user: 'input[name="Input.Email"]', password: 'input[name="Input.Password"]', button: /^sign\s*in$/i.source }];
 
 /**
- * Sign in by filling whichever of Arion's login forms is on the page and
- * firing its own __doPostBack.
+ * Sign in on /Account/Login, sent back to the pedigrees page.
  *
- * Four attempts were lost to visibility before this: the header Login is a
- * postback that reloads the page out from under the fill, the header panel is
- * styled shut, /Login.aspx shows no box either, and the inline form is not
- * rendered at all when logged out. Nothing here asks anything to be on
- * screen, and nothing assumes which form Arion chose to render.
- *
- * It returns which form it used, or the input ids it found instead, so a
- * failure names itself rather than arriving as a timeout.
+ * The values are set and the form's own Sign in button pressed, so the form
+ * posts with its antiforgery token as a person's would. It returns whether
+ * anything was posted, and when nothing was, whether the page was Arion's
+ * "we've moved" notice and which inputs it did carry, so a failure names
+ * itself rather than arriving as a timeout.
  */
 export async function signIn(page, user, password) {
-  await page.goto(`${ORIGIN}${REPORTS_PATH}`, { waitUntil: "domcontentloaded", timeout: 45000 });
+  await page.goto(`${SITE}${LOGIN_PATH}?returnUrl=${encodeURIComponent(REPORTS_PATH)}`, { waitUntil: "domcontentloaded", timeout: 45000 });
   const sent = await page.evaluate(
     ({ u, p, forms }) => {
+      const shown = (el) => {
+        const r = el.getBoundingClientRect();
+        return r.width > 0 && r.height > 0 && getComputedStyle(el).visibility !== "hidden";
+      };
       for (const form of forms) {
-        const name = document.getElementById(form.user);
-        const word = document.getElementById(form.password);
-        if (!name || !word) continue;
-        name.value = u;
-        word.value = p;
-        // Arion's __doPostBack is not reachable as a global from here, so do
-        // what it does: name the control in __EVENTTARGET and submit the
-        // form. Both hidden fields are on the page, and this is the whole of
-        // an ASP.NET postback — there is nothing else in that function.
-        if (typeof window.__doPostBack === "function") {
-          window.__doPostBack(form.button, "");
-          return { posted: true, used: form.button, by: "__doPostBack" };
+        const word = [...document.querySelectorAll(form.password)].find(shown) ?? document.querySelector(form.password);
+        const box = word?.form;
+        const name = box?.querySelector(form.user);
+        if (!word || !box || !name) continue;
+        // set as typing does, so any script on the form sees the values
+        for (const [el, v] of [[name, u], [word, p]]) {
+          el.value = v;
+          el.dispatchEvent(new Event("input", { bubbles: true }));
+          el.dispatchEvent(new Event("change", { bubbles: true }));
         }
-        const aspnet = document.forms.aspnetForm ?? document.forms[0];
-        if (!aspnet) return { posted: false, why: "the page has no form to post" };
-        const target = document.getElementById("__EVENTTARGET");
-        const argument = document.getElementById("__EVENTARGUMENT");
-        if (!target) return { posted: false, why: "the page has no __EVENTTARGET to name a control in" };
-        target.value = form.button;
-        if (argument) argument.value = "";
-        aspnet.submit();
-        return { posted: true, used: form.button, by: "form.submit" };
+        const re = new RegExp(form.button, "i");
+        const button = [...box.querySelectorAll('button[type="submit"], input[type="submit"]')].find((b) => re.test((b.textContent || b.value || "").trim()));
+        if (button) button.click();
+        else box.requestSubmit();
+        return { posted: true, used: box.getAttribute("action") || location.pathname, by: button ? "Sign in" : "requestSubmit" };
       }
       return {
         posted: false,
-        // Arion's old pages now answer with a notice that it has moved
+        // Arion's old pages, and the new ones shown to a headless browser,
+        // answer with a notice that it has moved
         moved: /moved to a new website/i.test(document.body?.innerText ?? ""),
-        inputs: [...document.querySelectorAll("input")].map((e) => e.id).filter(Boolean).slice(0, 40),
+        inputs: [...document.querySelectorAll("input")].map((e) => e.name || e.id).filter(Boolean).slice(0, 40),
       };
     },
     { u: user, p: password, forms: LOGIN_FORMS },
   );
+  if (sent?.posted) {
+    // the post lands back on the login page when refused, elsewhere when taken
+    await page.waitForURL?.((u) => !/\/account\/login/i.test(new URL(u).pathname), { timeout: 20000 }).catch(() => {});
+  }
   await page.waitForLoadState("load", { timeout: 45000 }).catch(() => {});
-  await page.waitForTimeout(2500);
+  await page.waitForTimeout(1500);
   return sent;
+}
+
+/**
+ * What a page of the new site offers, for building the client against it:
+ * every field by name, id, type, placeholder and label, every button and
+ * select (with its first options), the links in the page body and the body's
+ * text. Values typed into fields are never read.
+ */
+export async function layoutOf(page) {
+  return page.evaluate(() => {
+    const shown = (el) => {
+      const r = el.getBoundingClientRect();
+      return r.width > 0 && r.height > 0 && getComputedStyle(el).visibility !== "hidden";
+    };
+    const said = (el) => (el.textContent || el.getAttribute("aria-label") || el.value || "").replace(/\s+/g, " ").trim().slice(0, 60);
+    const labelOf = (el) => (el.id && document.querySelector(`label[for="${CSS.escape(el.id)}"]`)?.textContent?.trim()) || el.closest("label")?.textContent?.trim() || null;
+    const main = document.querySelector("main") ?? document.body;
+    return {
+      url: location.pathname + location.search,
+      title: document.title,
+      fields: [...document.querySelectorAll("input:not([type=hidden]), textarea")].map((el) => ({
+        name: el.name || null,
+        id: el.id || null,
+        type: el.type,
+        placeholder: el.placeholder || null,
+        label: labelOf(el),
+        aria: el.getAttribute("aria-label"),
+        shown: shown(el),
+      })).slice(0, 80),
+      hidden: [...document.querySelectorAll("input[type=hidden]")].map((el) => el.name || el.id).filter(Boolean).slice(0, 40),
+      selects: [...document.querySelectorAll("select")].map((el) => ({
+        name: el.name || null,
+        id: el.id || null,
+        label: labelOf(el),
+        options: [...el.options].map((o) => `${o.value}=${o.text.trim()}`).slice(0, 40),
+      })),
+      buttons: [...document.querySelectorAll("button, input[type=submit], input[type=button], [role=button], [role=tab]")]
+        .filter(shown)
+        .map((el) => ({ text: said(el), type: el.type || el.getAttribute("role"), id: el.id || null, form: el.form?.getAttribute("action") ?? null }))
+        .slice(0, 80),
+      forms: [...document.querySelectorAll("form")].map((f) => ({ action: f.getAttribute("action"), method: f.method, fields: [...f.elements].map((e) => e.name).filter(Boolean).slice(0, 20) })).slice(0, 20),
+      links: [...main.querySelectorAll("a")].map((a) => `${said(a)} -> ${a.getAttribute("href")}`).slice(0, 60),
+      text: (main.innerText ?? "").replace(/\n\s*\n/g, "\n").slice(0, 4000),
+    };
+  });
 }
 
 /**
@@ -301,7 +364,7 @@ export async function signIn(page, user, password) {
  * (hiddenMenuItemId), so it cannot order anything: searching on Arion is free
  * and this stays free.
  */
-export async function probe({ env = process.env, name = "Frankel", kind = "named", sire = "", dam = "", year = null, country = "", shot = false } = {}) {
+export async function probe({ env = process.env, launch = launchChromium, name = "Frankel", kind = "named", sire = "", dam = "", year = null, country = "", shot = false } = {}) {
   const user = env.ARION_USERNAME;
   const password = env.ARION_PASSWORD;
   if (!user || !password) return { ok: false, stage: "login", why: "ARION_USERNAME and ARION_PASSWORD are not set on this service" };
@@ -310,7 +373,7 @@ export async function probe({ env = process.env, name = "Frankel", kind = "named
   return withBrowser(async (page, { chromium, version }) => {
     const out = { ok: false, chromium: { ...chromium, version }, rss: { before } };
     try {
-      await page.goto(`${ORIGIN}${REPORTS_PATH}`, { waitUntil: "domcontentloaded", timeout: 45000 });
+      await page.goto(`${SITE}${REPORTS_PATH}`, { waitUntil: "domcontentloaded", timeout: 45000 });
 
       out.signedInBefore = await signedIn(page);
       if (!out.signedInBefore.yes) out.sent = await signIn(page, user, password);
@@ -318,19 +381,26 @@ export async function probe({ env = process.env, name = "Frankel", kind = "named
       out.loggedIn = after.yes;
       out.greeting = after.greeting;
       out.landed = new URL(page.url()).pathname;
+      out.signedInAfter = after;
       if (!out.loggedIn) {
-        return { ...out, stage: "login", why: `Arion's header still offers Login after the login was sent${after.failure ? `: ${after.failure}` : ""}` };
+        if (shot) out.screenshot = (await page.screenshot({ type: "jpeg", quality: 45 })).toString("base64");
+        if (out.sent && out.sent.posted === false) return { ...out, stage: "login", why: notSent(out.sent).message };
+        return { ...out, stage: "login", why: `Arion still shows its login after the login was sent${after.failure ? `: ${after.failure}` : ""}` };
       }
 
       // Arion sends a fresh login to /Home.aspx whatever page asked for it, so
       // the reports page has to be asked for a second time now there is a
       // session. Without this the search box simply is not on the page.
       if (new URL(page.url()).pathname !== REPORTS_PATH) {
-        await page.goto(`${ORIGIN}${REPORTS_PATH}`, { waitUntil: "domcontentloaded", timeout: 45000 });
+        await page.goto(`${SITE}${REPORTS_PATH}`, { waitUntil: "domcontentloaded", timeout: 45000 });
         await page.waitForTimeout(800);
       }
       out.reached = new URL(page.url()).pathname;
       out.beforeSearch = await shapeOf(page);
+      // The new site's signed-in search page has not been seen yet: what it
+      // carries, by name and label, and how it looks. Nothing is pressed.
+      out.reportsPage = await layoutOf(page);
+      if (shot) out.reportsShot = (await page.screenshot({ type: "jpeg", quality: 45, fullPage: true })).toString("base64");
       if (out.reached !== REPORTS_PATH) {
         return { ...out, stage: "reports", why: `Arion would not stay on ${REPORTS_PATH}; it is on ${out.reached}` };
       }
@@ -423,7 +493,7 @@ export async function probe({ env = process.env, name = "Frankel", kind = "named
     } catch (err) {
       return { ...out, stage: out.loggedIn ? "search" : "login", why: err.message, rss: { ...out.rss, after: process.memoryUsage().rss } };
     }
-  }, { env });
+  }, { env, launch });
 }
 
 /**
@@ -463,7 +533,7 @@ export async function reportProbe({ env = process.env, mode = "after", kind = "t
       });
     };
     try {
-      await page.goto(`${ORIGIN}${REPORTS_PATH}`, { waitUntil: "load", timeout: 45000 });
+      await page.goto(`${SITE}${REPORTS_PATH}`, { waitUntil: "load", timeout: 45000 });
       if (!(await signedIn(page)).yes) await signIn(page, env.ARION_USERNAME, env.ARION_PASSWORD);
       await reloadReports(page);
       const item = menuItem(page, label);
@@ -726,7 +796,7 @@ async function keptBrowser({ env, launch }) {
   if (!kept) {
     const { browser, chosen } = await launch({ env });
     try {
-      const context = await browser.newContext({ viewport: VIEWPORT });
+      const context = await browser.newContext(contextFor(browser));
       const page = await context.newPage();
       const captured = await keepReportFiles(page);
       kept = { browser, page, info: { chromium: chosen, version: browser.version() }, timer: null, showing: null, captured };
@@ -767,9 +837,26 @@ export const SETTLE_MS = 2500;
 /** Load the reports page afresh, and let it settle. Whatever dialog was open is gone. */
 export async function reloadReports(page, s = null) {
   if (s) s.showing = null;
-  await page.goto(`${ORIGIN}${REPORTS_PATH}`, { waitUntil: "load", timeout: 45000 });
+  await page.goto(`${SITE}${REPORTS_PATH}`, { waitUntil: "load", timeout: 45000 });
   await page.waitForTimeout(SETTLE_MS);
 }
+
+/**
+ * After Arion refuses the login, this long before it is tried again. Every
+ * visit to the reports page warms a session, and ASP.NET Identity locks an
+ * account after repeated failures, so a wrong password must not be retried on
+ * each visit. The same login, unchanged, waits out the pause.
+ */
+export const REFUSED_PAUSE_MS = 15 * 60 * 1000;
+let refused = null;
+
+/** When a refused login may be tried again, or null; for /api/arion/status. */
+export const loginPausedUntil = (now = Date.now()) => (refused && now < refused.until ? new Date(refused.until).toISOString() : null);
+
+/** Forget a refusal: tests, and a deploy with new variables, start clean. */
+export const clearRefusal = () => {
+  refused = null;
+};
 
 /**
  * The error for a login that was never sent because the page had no login
@@ -805,9 +892,16 @@ export function notSent(sent) {
  * not handed to the next job. One job at a time is the client's to ensure,
  * and it does — every call goes through one queue.
  */
-export async function withSession(fn, { env = process.env, launch = launchChromium, idleMs = IDLE_MS, stay = false } = {}) {
+export async function withSession(fn, { env = process.env, launch = launchChromium, idleMs = IDLE_MS, stay = false, now = Date.now } = {}) {
   if (!env.ARION_USERNAME || !env.ARION_PASSWORD) {
     throw new ArionError("Arion is not connected: ARION_USERNAME and ARION_PASSWORD are not set on this service", { status: 503, code: "unconfigured" });
+  }
+  const login = `${env.ARION_USERNAME}\u0000${env.ARION_PASSWORD}`;
+  if (refused && refused.login === login && now() < refused.until) {
+    throw new ArionError(
+      `Arion refused your login${refused.why ? `: ${refused.why}` : ""}. Not trying again until ${new Date(refused.until).toISOString().slice(11, 16)} UTC, so repeated tries cannot lock the account; changing ARION_USERNAME or ARION_PASSWORD allows a try at once.`,
+      { status: 401, code: "login" },
+    );
   }
   const s = await keptBrowser({ env, launch });
   try {
@@ -817,10 +911,12 @@ export async function withSession(fn, { env = process.env, launch = launchChromi
       s.showing = null;
       const sent = await signIn(page, env.ARION_USERNAME, env.ARION_PASSWORD);
       if (sent && sent.posted === false) throw notSent(sent);
-      const now = await signedIn(page);
-      if (!now.yes) {
-        throw new ArionError(`Arion refused your login${now.failure ? `: ${now.failure}` : ""}`, { status: 401, code: "login" });
+      const after = await signedIn(page);
+      if (!after.yes) {
+        refused = { login, until: now() + REFUSED_PAUSE_MS, why: after.failure };
+        throw new ArionError(`Arion refused your login${after.failure ? `: ${after.failure}` : ""}`, { status: 401, code: "login" });
       }
+      refused = null;
     }
     // Arion sends a fresh login to /Home.aspx whatever asked for it
     if (!onReports(page)) await reloadReports(page, s);
