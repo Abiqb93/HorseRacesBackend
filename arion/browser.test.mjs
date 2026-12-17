@@ -38,6 +38,7 @@ import {
   warmSession,
   withSession,
   REFUSED_PAUSE_MS,
+  probe,
   clearRefusal,
   loginPausedUntil,
 } from "./browser.mjs";
@@ -489,6 +490,24 @@ test("a page with no login form is not called a refused login, and Arion's move 
   const other = fakeLauncher({ form: { posted: false, inputs: ["x"] } });
   await assert.rejects(withSession(async () => {}, { env: CREDS, launch: other.launch }), (e) => e.code === "login-shape");
   await closeSession();
+});
+
+test("the live check keeps the same hold: a refused login is not sent again by it", async () => {
+  await closeSession();
+  clearRefusal();
+  const { launch, seen } = fakeLauncher({ acceptLogin: false });
+  await assert.rejects(withSession(async () => {}, { env: CREDS, launch }), (e) => e.code === "login");
+  assert.equal(seen.logins, 1);
+  const out = await probe({ env: CREDS, launch });
+  assert.equal(out.stage, "login");
+  assert.match(out.why, /Not trying again/);
+  assert.equal(seen.logins, 1, "the check sent nothing to Arion");
+  clearRefusal();
+  await closeSession();
+});
+
+test("a refusal holds the login for a day", () => {
+  assert.equal(REFUSED_PAUSE_MS, 24 * 60 * 60 * 1000);
 });
 
 test("warming launches and signs in once, and leaves a kept browser as it is", async () => {

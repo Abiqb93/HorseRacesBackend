@@ -376,8 +376,17 @@ export async function probe({ env = process.env, launch = launchChromium, name =
       await page.goto(`${SITE}${REPORTS_PATH}`, { waitUntil: "domcontentloaded", timeout: 45000 });
 
       out.signedInBefore = await signedIn(page);
-      if (!out.signedInBefore.yes) out.sent = await signIn(page, user, password);
+      if (!out.signedInBefore.yes) {
+        // the check costs a try like any login, so it keeps the same hold
+        try {
+          holdRefused(env);
+        } catch (err) {
+          return { ...out, stage: "login", why: err.message };
+        }
+        out.sent = await signIn(page, user, password);
+      }
       const after = await signedIn(page);
+      if (out.sent?.posted && !after.yes) noteRefused(env, after.failure);
       out.loggedIn = after.yes;
       out.greeting = after.greeting;
       out.landed = new URL(page.url()).pathname;
@@ -534,7 +543,15 @@ export async function reportProbe({ env = process.env, mode = "after", kind = "t
     };
     try {
       await page.goto(`${SITE}${REPORTS_PATH}`, { waitUntil: "load", timeout: 45000 });
-      if (!(await signedIn(page)).yes) await signIn(page, env.ARION_USERNAME, env.ARION_PASSWORD);
+      if (!(await signedIn(page)).yes) {
+        holdRefused(env);
+        const sent = await signIn(page, env.ARION_USERNAME, env.ARION_PASSWORD);
+        const after = await signedIn(page);
+        if (sent?.posted && !after.yes) {
+          noteRefused(env, after.failure);
+          return { ok: false, why: `Arion refused your login${after.failure ? `: ${after.failure}` : ""}`, steps };
+        }
+      }
       await reloadReports(page);
       const item = menuItem(page, label);
       const clicked = await item
@@ -842,18 +859,37 @@ export async function reloadReports(page, s = null) {
 }
 
 /**
- * After Arion refuses the login, this long before it is tried again. Every
- * visit to the reports page warms a session, and ASP.NET Identity locks an
- * account after repeated failures, so a wrong password must not be retried on
- * each visit. The same login, unchanged, waits out the pause.
+ * After Arion refuses the login, this long before the same login is tried
+ * again. Arion locks the account after five refusals (17 December 2026: "You
+ * have 4 tries left before your account is locked"), and every visit to the
+ * reports page warms a session, so one refusal holds the login for a day.
+ * A changed ARION_USERNAME or ARION_PASSWORD is tried at once; on Railway the
+ * change redeploys the service, which starts clean anyway.
  */
-export const REFUSED_PAUSE_MS = 15 * 60 * 1000;
+export const REFUSED_PAUSE_MS = 24 * 60 * 60 * 1000;
 let refused = null;
+
+const loginOf = (env) => `${env.ARION_USERNAME}\u0000${env.ARION_PASSWORD}`;
+
+/** Throw, sending nothing to Arion, while this login is held after a refusal. */
+export function holdRefused(env, now = Date.now) {
+  if (refused && refused.login === loginOf(env) && now() < refused.until) {
+    throw new ArionError(
+      `Arion refused your login${refused.why ? `: ${refused.why}` : ""}. Not trying again until ${new Date(refused.until).toISOString().slice(0, 16).replace("T", " ")} UTC, so repeated tries cannot lock the account; changing ARION_USERNAME or ARION_PASSWORD allows a try at once.`,
+      { status: 401, code: "login" },
+    );
+  }
+}
+
+/** Record a refusal of this login. */
+export function noteRefused(env, why, now = Date.now) {
+  refused = { login: loginOf(env), until: now() + REFUSED_PAUSE_MS, why: why ?? null };
+}
 
 /** When a refused login may be tried again, or null; for /api/arion/status. */
 export const loginPausedUntil = (now = Date.now()) => (refused && now < refused.until ? new Date(refused.until).toISOString() : null);
 
-/** Forget a refusal: tests, and a deploy with new variables, start clean. */
+/** Forget a refusal: tests start clean. */
 export const clearRefusal = () => {
   refused = null;
 };
@@ -896,13 +932,7 @@ export async function withSession(fn, { env = process.env, launch = launchChromi
   if (!env.ARION_USERNAME || !env.ARION_PASSWORD) {
     throw new ArionError("Arion is not connected: ARION_USERNAME and ARION_PASSWORD are not set on this service", { status: 503, code: "unconfigured" });
   }
-  const login = `${env.ARION_USERNAME}\u0000${env.ARION_PASSWORD}`;
-  if (refused && refused.login === login && now() < refused.until) {
-    throw new ArionError(
-      `Arion refused your login${refused.why ? `: ${refused.why}` : ""}. Not trying again until ${new Date(refused.until).toISOString().slice(11, 16)} UTC, so repeated tries cannot lock the account; changing ARION_USERNAME or ARION_PASSWORD allows a try at once.`,
-      { status: 401, code: "login" },
-    );
-  }
+  holdRefused(env, now);
   const s = await keptBrowser({ env, launch });
   try {
     const { page } = s;
@@ -913,7 +943,7 @@ export async function withSession(fn, { env = process.env, launch = launchChromi
       if (sent && sent.posted === false) throw notSent(sent);
       const after = await signedIn(page);
       if (!after.yes) {
-        refused = { login, until: now() + REFUSED_PAUSE_MS, why: after.failure };
+        noteRefused(env, after.failure, now);
         throw new ArionError(`Arion refused your login${after.failure ? `: ${after.failure}` : ""}`, { status: 401, code: "login" });
       }
       refused = null;
