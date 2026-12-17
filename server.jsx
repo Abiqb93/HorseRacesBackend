@@ -18939,7 +18939,7 @@ app.get("/api/arion/status", async (req, res) => {
   // pause after Arion refuses the login
   const browser = await import("./arion/browser.mjs").catch(() => null);
   const status = client.status();
-  return res.json({ ...status, loginPausedUntil: browser?.loginPausedUntil() ?? status.loginPausedUntil ?? null });
+  return res.json({ ...status, loginPausedUntil: browser?.loginPausedUntil() ?? status.loginPausedUntil ?? null, login: browser?.loginShape?.() ?? null });
 });
 
 app.post("/api/arion/search", async (req, res) => {

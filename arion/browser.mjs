@@ -904,6 +904,30 @@ export const refusedHere = (page, after = {}) => Boolean(after.failure) || /\/ac
 /** When a refused login may be tried again, or null; for /api/arion/status. */
 export const loginPausedUntil = (now = Date.now()) => (refused && now < refused.until ? new Date(refused.until).toISOString() : null);
 
+/**
+ * The shape of the stored login, never its text, for /api/arion/status: so a
+ * value pasted on Railway with quotes, spaces or a lost character shows up
+ * against the login that works (17 December 2026: Arion refused the login the
+ * service held while the same account signed in from elsewhere).
+ */
+export function loginShape(env = process.env) {
+  const one = (v) => {
+    if (v == null || v === "") return { set: false };
+    const s = String(v);
+    return {
+      set: true,
+      length: s.length,
+      quoted: /^(["']).*\1$/s.test(s),
+      spaceAtEnds: s !== s.trim(),
+      lineBreak: /[\r\n]/.test(s),
+    };
+  };
+  const user = one(env.ARION_USERNAME);
+  if (user.set) user.email = /^[^\s@"']+@[^\s@"']+\.[^\s@"']+$/.test(String(env.ARION_USERNAME).trim());
+  return { user, password: one(env.ARION_PASSWORD), startedAt: STARTED_AT };
+}
+const STARTED_AT = new Date().toISOString();
+
 /** Forget a refusal: tests start clean. */
 export const clearRefusal = () => {
   refused = null;
