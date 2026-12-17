@@ -279,7 +279,12 @@ export async function signIn(page, user, password) {
         aspnet.submit();
         return { posted: true, used: form.button, by: "form.submit" };
       }
-      return { posted: false, inputs: [...document.querySelectorAll("input")].map((e) => e.id).filter(Boolean).slice(0, 40) };
+      return {
+        posted: false,
+        // Arion's old pages now answer with a notice that it has moved
+        moved: /moved to a new website/i.test(document.body?.innerText ?? ""),
+        inputs: [...document.querySelectorAll("input")].map((e) => e.id).filter(Boolean).slice(0, 40),
+      };
     },
     { u: user, p: password, forms: LOGIN_FORMS },
   );
@@ -767,6 +772,22 @@ export async function reloadReports(page, s = null) {
 }
 
 /**
+ * The error for a login that was never sent because the page had no login
+ * form. Saying "refused your login" here sent the user to check a password
+ * Arion never saw (17 December 2026: Arion moved to www.arion.co.nz and its
+ * old pages turned into a "we've moved" notice).
+ */
+export function notSent(sent) {
+  if (sent?.moved) {
+    return new ArionError(
+      "Arion has moved to a new website (www.arion.co.nz) and this connection still drives the old one, so your login was never sent. Searches and reports here will not work until the connection is rebuilt for the new site.",
+      { status: 502, code: "moved" },
+    );
+  }
+  return new ArionError("Arion's page had no login form this connection knows, so your login was never sent.", { status: 502, code: "login-shape" });
+}
+
+/**
  * A logged-in Arion on the reports page, kept between jobs.
  *
  * Arion is driven as a person drives it — fill the box, press the button the
@@ -794,7 +815,8 @@ export async function withSession(fn, { env = process.env, launch = launchChromi
     if (!stay || !onReports(page)) await reloadReports(page, s);
     if (!(await signedIn(page)).yes) {
       s.showing = null;
-      await signIn(page, env.ARION_USERNAME, env.ARION_PASSWORD);
+      const sent = await signIn(page, env.ARION_USERNAME, env.ARION_PASSWORD);
+      if (sent && sent.posted === false) throw notSent(sent);
       const now = await signedIn(page);
       if (!now.yes) {
         throw new ArionError(`Arion refused your login${now.failure ? `: ${now.failure}` : ""}`, { status: 401, code: "login" });
