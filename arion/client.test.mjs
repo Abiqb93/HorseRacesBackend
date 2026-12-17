@@ -189,7 +189,7 @@ test("the price list is read from the page, and stands in for the defaults", () 
   assert.equal(prices.get("standard pedigree"), 36);
   const priced = pricedReports(reportsPage());
   assert.equal(priced.find((r) => r.label === "Standard pedigree").credits, 36, "the page's price wins");
-  assert.equal(priced.find((r) => r.label === "Tatts style").credits, 40, "a report the page does not price keeps its default");
+  assert.equal(priced.find((r) => r.label === "Tatts style").credits, REPORTS.find((r) => r.label === "Tatts style").credits, "a report the page does not price keeps its default");
   assert.equal(priced.length, REPORTS.length);
 });
 
@@ -717,7 +717,11 @@ test("a report made here is kept, under both parents' names, and listed newest f
   // the file the page opens now is the one the record keeps
   assert.deepEqual(made.made.files.map((f) => f.id), made.files.map((f) => f.id));
   // the browser was told which report, so it can tell its files from another build's
-  assert.match(browser.calls.find((x) => x.makeReport).makeReport.reportId, /^PED02\|/);
+  const asked = browser.calls.find((x) => x.makeReport).makeReport;
+  assert.equal(asked.reportId, "standard");
+  // and by Arion's own name, which is what its menu is chosen by, at the price the user was shown
+  assert.equal(asked.arionName, "Standard Pedigree");
+  assert.equal(asked.credits, 60);
 
   const { reports } = await c.made();
   assert.equal(reports.length, 1);
@@ -881,4 +885,32 @@ test("someone else's report, or one never made, is not found, and nothing is rem
 test("without a record there is nothing to remove, and it says so", async () => {
   const c = createClient({ fetch: fakeArion().fetch, env: ENV, loadBrowser: fakeBrowser().load });
   await assert.rejects(c.forget({ id: 1, userId: "richardbrown1" }), (e) => e.status === 503 && e.code === "unkept");
+});
+
+test("a price Arion has changed buys nothing, says so, and the list shows the new price", async () => {
+  const browser = fakeBrowser({ horses: LIVE_DAMS, stage: "dam", sire: LIVE_HORSES[1] });
+  browser.mod.makeReport = async (args) => {
+    browser.calls.push({ makeReport: args });
+    throw Object.assign(new Error(`Arion now asks 70 credits for ${args.label}, not ${args.credits}; nothing was bought.`), { status: 409, code: "price", credits: 70 });
+  };
+  const c = createClient({ fetch: fakeArion().fetch, env: ENV, loadBrowser: browser.load });
+  const found = await c.search({ kind: "theoretical", sire: "Starspangledbanner", dam: "Lady Vivian" });
+  const tatts = c.status().reports.find((r) => r.label === "Tatts style");
+  assert.equal(tatts.credits, 60);
+  await assert.rejects(c.report({ token: found.candidates[0].token, reportId: tatts.id, userId: "richardbrown1" }), (e) => e.code === "price" && /nothing was bought/.test(e.message));
+  assert.equal(browser.calls.find((x) => x.makeReport).makeReport.arionName, "Tattersalls");
+  assert.equal(c.status().reports.find((r) => r.id === tatts.id).credits, 70);
+  // nothing was made, so nothing counts against the day
+  assert.equal(c.status().usedToday, 0);
+});
+
+test("the report list is Arion's new menu: every report by Arion's name, with Tatts style first", () => {
+  assert.equal(REPORTS[0].label, "Tatts style");
+  assert.equal(REPORTS[0].arion, "Tattersalls");
+  assert.equal(new Set(REPORTS.map((r) => r.id)).size, REPORTS.length);
+  assert.ok(REPORTS.every((r) => r.arion && Number.isInteger(r.credits) && r.credits > 0));
+  assert.deepEqual(
+    REPORTS.filter((r) => r.group === "Pedigree grid").map((r) => [r.arion, r.credits]),
+    [["4x4 Pedigree Grid", 1], ["5x5 Pedigree Grid", 2], ["6x6 Pedigree Grid", 3], ["7x7 Pedigree Grid", 4]],
+  );
 });

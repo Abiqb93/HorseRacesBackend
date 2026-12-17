@@ -74,29 +74,32 @@ export const LOGIN_PATH = "/Login.aspx";
 const UA = "Mozilla/5.0 (compatible; BlandfordBloodstock/1.0; +https://www.blandfordbloodstock.tech)";
 
 /**
- * The reports the Pedigree Reports page offers, by the id of their menu entry,
- * with the price its General tab gives (October 2026). Prices are re-read from
- * the page whenever it is fetched.
+ * The reports Arion's new pedigrees page offers (17 December 2026), with the
+ * price its menu states. `arion` is Arion's own name for each, which is what
+ * is chosen in its menu; `label` keeps the name the site has always used, so
+ * "Tatts style" is still the default and the reports made before still match.
+ * Purchase Report states the price again, and a report is bought only when
+ * it is the price here: a changed one buys nothing and updates this list.
  */
 export const REPORTS = [
-  { id: "PED02|0#5D_a", label: "Standard pedigree", group: "Internet pedigree", credits: 35 },
-  { id: "PED02|9#22D_a", label: "Standard Pedigree (wide)", group: "Internet pedigree", credits: 35 },
-  { id: "PED01|I#3S_a", label: "WI style", group: "Catalogue style", credits: 40 },
-  { id: "PED01|I4N#25S_a", label: "WI style (wide)", group: "Catalogue style", credits: 40 },
-  { id: "PED01|S#21S_a", label: "WI style (with sales data)", group: "Catalogue style", credits: 45 },
-  { id: "PED01|I4#24S_a", label: "WI style (wide + sales data)", group: "Catalogue style", credits: 45 },
-  { id: "PED01|M#2S_a", label: "MM style", group: "Catalogue style", credits: 40 },
-  { id: "PED01|M4#23S_a", label: "MM style (wide)", group: "Catalogue style", credits: 40 },
-  { id: "PED01|M4S#36S_a", label: "MM style (wide + sales data)", group: "Catalogue style", credits: 40 },
-  { id: "PED01|N#1S_a", label: "NZB style", group: "Catalogue style", credits: 40 },
-  { id: "PED01|N4#26S_a", label: "NZB style (wide)", group: "Catalogue style", credits: 40 },
-  { id: "PED01|I4N#27S_a", label: "WI 6 generation", group: "Catalogue style", credits: 40 },
-  { id: "PED01|A4#28S_a", label: "Mare Book pedigree", group: "Catalogue style", credits: 40 },
-  { id: "PED01|ZTT#30S_a", label: "Tatts style", group: "Catalogue style", credits: 40 },
-  { id: "PED05|44#9D_a", label: "4x4", group: "Pedigree grid", credits: 1 },
-  { id: "PED05|55#10D_a", label: "5x5", group: "Pedigree grid", credits: 1 },
-  { id: "PED05|66#11D_a", label: "6x6", group: "Pedigree grid", credits: 2 },
-  { id: "PED05|77#12D_a", label: "7x7", group: "Pedigree grid", credits: 3 },
+  { id: "tatts", arion: "Tattersalls", label: "Tatts style", group: "Catalogue style", credits: 60 },
+  { id: "standard", arion: "Standard Pedigree", label: "Standard pedigree", group: "Catalogue style", credits: 60 },
+  { id: "mm", arion: "Magic Millions", label: "MM style", group: "Catalogue style", credits: 60 },
+  { id: "wi", arion: "William Inglis", label: "WI style", group: "Catalogue style", credits: 60 },
+  { id: "nzb", arion: "New Zealand Bloodstock", label: "NZB style", group: "Catalogue style", credits: 60 },
+  { id: "keeneland", arion: "Keeneland", label: "Keeneland style", group: "Catalogue style", credits: 60 },
+  { id: "fasig", arion: "Fasig Tipton", label: "Fasig Tipton style", group: "Catalogue style", credits: 60 },
+  { id: "north-american", arion: "North American Style", label: "North American style", group: "Catalogue style", credits: 60 },
+  { id: "six-generation", arion: "6 Generation Pedigree", label: "6 generation pedigree", group: "Catalogue style", credits: 60 },
+  { id: "mare-book", arion: "Mare Book Pedigree", label: "Mare Book pedigree", group: "Catalogue style", credits: 60 },
+  { id: "research", arion: "Research Document", label: "Research document", group: "Catalogue style", credits: 75 },
+  { id: "grid-4", arion: "4x4 Pedigree Grid", label: "4x4", group: "Pedigree grid", credits: 1 },
+  { id: "grid-5", arion: "5x5 Pedigree Grid", label: "5x5", group: "Pedigree grid", credits: 2 },
+  { id: "grid-6", arion: "6x6 Pedigree Grid", label: "6x6", group: "Pedigree grid", credits: 3 },
+  { id: "grid-7", arion: "7x7 Pedigree Grid", label: "7x7", group: "Pedigree grid", credits: 4 },
+  { id: "family-runners", arion: "Current Family Runners", label: "Current family runners", group: "Family", credits: 25 },
+  { id: "dams-progeny", arion: "Dams Progeny", label: "Dam's progeny", group: "Family", credits: 25 },
+  { id: "maternal", arion: "Maternal Descendants report", label: "Maternal descendants", group: "Family", credits: 40 },
 ];
 
 /** The three searches the page offers, by the box filled and the button pressed. */
@@ -541,7 +544,7 @@ export function createClient({
   log = () => {},
   store = null,
   archive = null,
-  loadBrowser = () => import("./browser.mjs"),
+  loadBrowser = () => import("./site.mjs"),
 } = {}) {
   const jar = new Jar();
   let loggedInAt = 0;
@@ -832,7 +835,7 @@ export function createClient({
         reports,
         dailyLimit: LIMIT,
         usedToday: day.date === today() ? day.count : 0,
-        open: `${ORIGIN}${REPORTS_PATH}`,
+        open: "https://www.arion.co.nz/reports/pedigrees",
       };
     },
 
@@ -965,7 +968,14 @@ export function createClient({
 
         const browser = await loadBrowser();
         const { horse, values } = pick;
-        const out = await browser.makeReport({ env, values, horse, sire: pick.sire ?? null, label: r.label, reportId: r.id });
+        let out;
+        try {
+          out = await browser.makeReport({ env, values, horse, sire: pick.sire ?? null, label: r.label, reportId: r.id, arionName: r.arion ?? r.label, credits: r.credits ?? null });
+        } catch (err) {
+          // a changed price buys nothing: the list shows the new one from now on
+          if (err.code === "price" && Number(err.credits) > 0) reports = reports.map((x) => (x.id === r.id ? { ...x, credits: Number(err.credits) } : x));
+          throw err;
+        }
 
         await spend();
         picks.delete(String(t));

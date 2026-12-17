@@ -28,15 +28,15 @@ import { createHash } from "node:crypto";
 import { decodeHtml } from "./client.mjs";
 import { normaliseName } from "../pedigree/store.mjs";
 
-/** Arion's menu entry for the five-generation grid. */
-export const GRID_REPORT = "PED05|55#10D_a";
+/** The five-generation grid, by its id in the client's report list (client.mjs REPORTS). */
+export const GRID_REPORT = "grid-5";
 /**
  * The grids by depth. The 6x6 and 7x7 reach the generations where a horse
  * like Northern Dancer now sits in a young horse's pedigree (24 November
  * 2026, on deep linebreeding: "the eighth and ninth generation ... over 20
  * crosses").
  */
-export const GRID_REPORTS = { 5: GRID_REPORT, 6: "PED05|66#11D_a", 7: "PED05|77#12D_a" };
+export const GRID_REPORTS = { 4: "grid-4", 5: GRID_REPORT, 6: "grid-6", 7: "grid-7" };
 
 /** Generation by the rowspan the page gives its cells, for a grid of `generations`. */
 export const byRowspan = (generations = 5) =>
@@ -87,8 +87,79 @@ const progenyOf = (line) => {
   return m ? { foals: Number(m[1]), runners: Number(m[2]), winners: Number(m[3]), stakes_winners: Number(m[4]) } : null;
 };
 
+/** Is this the new site's grid (17 December 2026): a CSS grid of div.pg-cell, not a table? */
+export const isNewGrid = (html) => /class="pg-cell"/.test(String(html ?? ""));
+
+/**
+ * The new site's grid. Each ancestor is a div.pg-cell carrying its generation
+ * (data-gen), its name (data-name) and where it starts down the grid
+ * ("grid-row:9 / span 8"), so the order down the page is read from the row,
+ * not from where the cell falls in the markup. Its lines are those of the old
+ * grid: name, colour and year, record, and the sire line's progeny; the last
+ * generation adds its family number in a cell of its own, which is not read
+ * as a line.
+ */
+export function parseNewAncestors(html, generations = 5) {
+  const cells = [];
+  // each cell runs from its own opening tag to the next cell's
+  for (const chunk of String(html ?? "").split(/<div class="pg-cell"/).slice(1)) {
+    const close = chunk.indexOf(">");
+    const attrs = chunk.slice(0, close);
+    const m = [null, attrs, chunk.slice(close + 1)];
+    const generation = Number(/data-gen="(\d+)"/.exec(attrs)?.[1]);
+    const row = Number(/grid-row:\s*(\d+)/.exec(attrs)?.[1]);
+    const named = unescape(/data-name="([^"]*)"/.exec(attrs)?.[1] ?? "");
+    const stnd = /<div class="stnd">([\s\S]*?)<\/div>/.exec(m[2])?.[1] ?? "";
+    const lines = stnd.split(/<br\s*\/?>/i).map(clean).filter(Boolean);
+    if (!generation || generation > generations || !Number.isFinite(row) || !(named || lines[0])) continue;
+    cells.push({ generation, row, name: named || lines[0], lines });
+  }
+  cells.sort((a, b) => a.generation - b.generation || a.row - b.row);
+  const counts = new Array(generations + 1).fill(0);
+  return cells.map((c) => {
+    const { name, country } = splitName(c.name);
+    const cy = colourYear(c.lines[1]);
+    const rest = c.lines.slice(cy ? 2 : 1);
+    const progeny = rest.map(progenyOf).find(Boolean) ?? null;
+    const record = rest.find((l) => !progenyOf(l)) ?? null;
+    const position = counts[c.generation]++;
+    const display = withCountry({ name, country });
+    return {
+      generation: c.generation,
+      position,
+      path: pathOf(c.generation, position),
+      display_name: display,
+      name: display,
+      on_file: false,
+      prefix: null,
+      year_short: cy ? String(cy.year).slice(2) : null,
+      foaling_year: cy?.year ?? null,
+      color: cy?.color ?? null,
+      reference_number: null,
+      ...(record ? { record } : {}),
+      ...(progeny ? { progeny } : {}),
+    };
+  });
+}
+
+/**
+ * Whose the new site's grid is: the page's subtitle, which the client keeps
+ * in a meta tag when it takes the grid out of Arion's page
+ * ("Frankel (GB) 2008", or "Sire (AUS) 2006 × Dam (IRE) 2022" for a mating,
+ * which names no one horse and gives no subject).
+ */
+export function parseNewSubject(html) {
+  const meta = /<meta name="arion-subject" content="([^"]*)"/.exec(String(html ?? ""))?.[1];
+  const text = clean(meta ?? "");
+  if (!text || /\s[×x]\s/.test(text)) return null;
+  const m = text.match(/^(.+?)\s*\(\s*([A-Za-z]{2,4})\s*\)\s*(1[89]\d\d|20\d\d)?/);
+  if (!m) return null;
+  return { name: splitName(m[1]).name, country: m[2].toUpperCase(), year: m[3] ? Number(m[3]) : null, colour: null, sex: null, sire: null, dam: null, damsire: null };
+}
+
 /** The ancestors on the page, in the cache's order and shape; `generations` is the grid's depth. */
 export function parseAncestors(html, generations = 5) {
+  if (isNewGrid(html)) return parseNewAncestors(html, generations);
   const BY_ROWSPAN = byRowspan(generations);
   const counts = new Array(generations + 1).fill(0);
   const out = [];
@@ -185,12 +256,13 @@ export function parseGrid(html, { generations = 5 } = {}) {
   const ancestors = parseAncestors(html, generations);
   const perGeneration = Array.from({ length: generations }, (_, i) => ancestors.filter((a) => a.generation === i + 1).length);
   if (ancestors.length !== ancestorCount(generations) || perGeneration.some((n, i) => n !== 2 ** (i + 1))) {
-    const words = { 5: "five", 6: "six", 7: "seven" }[generations] ?? String(generations);
+    const words = { 4: "four", 5: "five", 6: "six", 7: "seven" }[generations] ?? String(generations);
     throw new Error(`Arion's page did not read as a ${words}-generation grid (${ancestors.length} ancestors, ${perGeneration.join("/")} by generation)`);
   }
-  const inbreeding = parseInbreeding(html);
+  // the new grid lists no inbreeding lines of its own: the site works them out from the names
+  const inbreeding = isNewGrid(html) ? [] : parseInbreeding(html);
   return {
-    subject: parseSubject(html),
+    subject: isNewGrid(html) ? parseNewSubject(html) : parseSubject(html),
     ancestors,
     inbreeding,
     inbreedingText: inbreeding.map((i) => `${i.ancestor}: ${i.crosses_text}`).join("; ") || null,
@@ -311,7 +383,7 @@ export const asMatch = (c) => {
 export function createGridFetcher({ loadArion, log = console }) {
   async function fetchGrid({ name, year = null, country = null, sire = null, dam = null, userId = null, generations = 5, keep = true } = {}) {
     const reportId = GRID_REPORTS[generations];
-    if (!reportId) throw new Error(`Arion's grids are 5x5, 6x6 or 7x7, not ${generations}`);
+    if (!reportId) throw new Error(`Arion's grids are 4x4 to 7x7, not ${generations}`);
     if (!String(name ?? "").trim()) throw new Error("a name is needed to ask Arion for a pedigree");
     const { client } = await loadArion();
     if (typeof client.configured === "function" && !client.configured()) {

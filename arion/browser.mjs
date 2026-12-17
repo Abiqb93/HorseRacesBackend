@@ -225,9 +225,10 @@ export async function signedIn(page) {
     const says = (re) => controls.some((el) => onScreen(el) && re.test(said(el)));
     const text = (document.body.textContent ?? "").replace(/\s+/g, " ");
     // the new site is ASP.NET Identity: a session shows a log out form and a
-    // link to the account; no session shows the password box
-    const logoutForm = [...document.querySelectorAll("form")].some((f) => /\/account\/logout/i.test(f.getAttribute("action") ?? ""));
-    const account = [...document.querySelectorAll("a")].some((a) => /\/account\/manage/i.test(a.getAttribute("href") ?? ""));
+    // link to the account; no session shows the password box. Arion writes
+    // the form's action without a leading slash (Account/Logout).
+    const logoutForm = [...document.querySelectorAll("form")].some((f) => /(^|\/)account\/logout\b/i.test(f.getAttribute("action") ?? ""));
+    const account = [...document.querySelectorAll("a")].some((a) => /(^|\/)account\/manage\b/i.test(a.getAttribute("href") ?? ""));
     const password = [...document.querySelectorAll('input[type="password"]')].some(onScreen);
     return {
       yes: (says(/^(log|sign)\s*out$/i) || logoutForm || account) && !password,
@@ -376,8 +377,17 @@ export async function probe({ env = process.env, launch = launchChromium, name =
       await page.goto(`${SITE}${REPORTS_PATH}`, { waitUntil: "domcontentloaded", timeout: 45000 });
 
       out.signedInBefore = await signedIn(page);
-      if (!out.signedInBefore.yes) out.sent = await signIn(page, user, password);
+      if (!out.signedInBefore.yes) {
+        // the check costs a try like any login, so it keeps the same hold
+        try {
+          holdRefused(env);
+        } catch (err) {
+          return { ...out, stage: "login", why: err.message };
+        }
+        out.sent = await signIn(page, user, password);
+      }
       const after = await signedIn(page);
+      if (out.sent?.posted && !after.yes && refusedHere(page, after)) noteRefused(env, after.failure);
       out.loggedIn = after.yes;
       out.greeting = after.greeting;
       out.landed = new URL(page.url()).pathname;
@@ -534,7 +544,15 @@ export async function reportProbe({ env = process.env, mode = "after", kind = "t
     };
     try {
       await page.goto(`${SITE}${REPORTS_PATH}`, { waitUntil: "load", timeout: 45000 });
-      if (!(await signedIn(page)).yes) await signIn(page, env.ARION_USERNAME, env.ARION_PASSWORD);
+      if (!(await signedIn(page)).yes) {
+        holdRefused(env);
+        const sent = await signIn(page, env.ARION_USERNAME, env.ARION_PASSWORD);
+        const after = await signedIn(page);
+        if (sent?.posted && !after.yes) {
+          if (refusedHere(page, after)) noteRefused(env, after.failure);
+          return { ok: false, why: `Arion refused your login${after.failure ? `: ${after.failure}` : ""}`, steps };
+        }
+      }
       await reloadReports(page);
       const item = menuItem(page, label);
       const clicked = await item
@@ -798,7 +816,12 @@ async function keptBrowser({ env, launch }) {
     try {
       const context = await browser.newContext(contextFor(browser));
       const page = await context.newPage();
-      const captured = await keepReportFiles(page);
+      // No request interception on the kept page: with a route set, Arion's
+      // new site lost its session after any search it found nothing for, and
+      // no sign-in on that page would hold again (17 December 2026, two runs
+      // in two). The new site's reports are fetched by their address with the
+      // session instead (site.mjs reportFiles).
+      const captured = new Map();
       kept = { browser, page, info: { chromium: chosen, version: browser.version() }, timer: null, showing: null, captured };
     } catch (err) {
       await browser.close().catch(() => {});
@@ -842,18 +865,46 @@ export async function reloadReports(page, s = null) {
 }
 
 /**
- * After Arion refuses the login, this long before it is tried again. Every
- * visit to the reports page warms a session, and ASP.NET Identity locks an
- * account after repeated failures, so a wrong password must not be retried on
- * each visit. The same login, unchanged, waits out the pause.
+ * After Arion refuses the login, this long before the same login is tried
+ * again. Arion locks the account after five refusals (17 December 2026: "You
+ * have 4 tries left before your account is locked"), and every visit to the
+ * reports page warms a session, so one refusal holds the login for a day.
+ * A changed ARION_USERNAME or ARION_PASSWORD is tried at once; on Railway the
+ * change redeploys the service, which starts clean anyway.
  */
-export const REFUSED_PAUSE_MS = 15 * 60 * 1000;
+export const REFUSED_PAUSE_MS = 24 * 60 * 60 * 1000;
 let refused = null;
+
+const loginOf = (env) => `${env.ARION_USERNAME}\u0000${env.ARION_PASSWORD}`;
+
+/** Throw, sending nothing to Arion, while this login is held after a refusal. */
+export function holdRefused(env, now = Date.now) {
+  if (refused && refused.login === loginOf(env) && now() < refused.until) {
+    throw new ArionError(
+      `Arion refused your login${refused.why ? `: ${refused.why}` : ""}. Not trying again until ${new Date(refused.until).toISOString().slice(0, 16).replace("T", " ")} UTC, so repeated tries cannot lock the account; changing ARION_USERNAME or ARION_PASSWORD allows a try at once.`,
+      { status: 401, code: "login" },
+    );
+  }
+}
+
+/** Record a refusal of this login. */
+export function noteRefused(env, why, now = Date.now) {
+  refused = { login: loginOf(env), until: now() + REFUSED_PAUSE_MS, why: why ?? null };
+}
+
+/**
+ * Did Arion refuse the login, as Arion says it: an error on the form, or the
+ * post landing back on the login page. A login Arion took and sent on to the
+ * pedigrees page is not a refusal, whatever that page then shows (17 December
+ * 2026: a sign-in answered 302 to /reports/pedigrees read as signed out a
+ * moment later, and was held for a day as a wrong password).
+ */
+export const refusedHere = (page, after = {}) => Boolean(after.failure) || /\/account\/login/i.test(String(page.url?.() ?? ""));
 
 /** When a refused login may be tried again, or null; for /api/arion/status. */
 export const loginPausedUntil = (now = Date.now()) => (refused && now < refused.until ? new Date(refused.until).toISOString() : null);
 
-/** Forget a refusal: tests, and a deploy with new variables, start clean. */
+/** Forget a refusal: tests start clean. */
 export const clearRefusal = () => {
   refused = null;
 };
@@ -896,28 +947,34 @@ export async function withSession(fn, { env = process.env, launch = launchChromi
   if (!env.ARION_USERNAME || !env.ARION_PASSWORD) {
     throw new ArionError("Arion is not connected: ARION_USERNAME and ARION_PASSWORD are not set on this service", { status: 503, code: "unconfigured" });
   }
-  const login = `${env.ARION_USERNAME}\u0000${env.ARION_PASSWORD}`;
-  if (refused && refused.login === login && now() < refused.until) {
-    throw new ArionError(
-      `Arion refused your login${refused.why ? `: ${refused.why}` : ""}. Not trying again until ${new Date(refused.until).toISOString().slice(11, 16)} UTC, so repeated tries cannot lock the account; changing ARION_USERNAME or ARION_PASSWORD allows a try at once.`,
-      { status: 401, code: "login" },
-    );
-  }
+  holdRefused(env, now);
   const s = await keptBrowser({ env, launch });
   try {
     const { page } = s;
     if (!stay || !onReports(page)) await reloadReports(page, s);
-    if (!(await signedIn(page)).yes) {
+    // Arion's sessions drop now and then on their own: a login it took and
+    // sent on can read signed out a moment later. A login Arion takes cannot
+    // lock the account, so one it takes is tried up to three times; a login
+    // it refuses, never twice.
+    for (let tries = 1; !(await signedIn(page)).yes; tries += 1) {
       s.showing = null;
       const sent = await signIn(page, env.ARION_USERNAME, env.ARION_PASSWORD);
       if (sent && sent.posted === false) throw notSent(sent);
       const after = await signedIn(page);
-      if (!after.yes) {
-        refused = { login, until: now() + REFUSED_PAUSE_MS, why: after.failure };
+      if (after.yes) break;
+      if (refusedHere(page, after)) {
+        noteRefused(env, after.failure, now);
         throw new ArionError(`Arion refused your login${after.failure ? `: ${after.failure}` : ""}`, { status: 401, code: "login" });
       }
-      refused = null;
+      await reloadReports(page, s);
+      if (tries >= 3 && !(await signedIn(page)).yes) {
+        throw new ArionError(
+          "Arion accepted the login three times but showed this session signed out each time. The account may be signed in somewhere else at the same time; try again in a moment.",
+          { status: 503, code: "signed-out" },
+        );
+      }
     }
+    refused = null;
     // Arion sends a fresh login to /Home.aspx whatever asked for it
     if (!onReports(page)) await reloadReports(page, s);
     const out = await fn(page, s.info, s);
@@ -1307,7 +1364,7 @@ export function frameFor(frames = [], id) {
  * screen — a pedigree is wider than A4, and paper sizes would cut it up — or
  * null when it shows a login, or next to nothing.
  */
-async function printed(p, { name, url }) {
+export async function printed(p, { name, url }) {
   const looks = await p.evaluate(() => ({
     words: (document.body?.textContent ?? "").replace(/\s+/g, " ").trim().length,
     login: Boolean(document.querySelector('input[type="password"]')),

@@ -16,7 +16,7 @@
  * guard. Outside those months a page is made when someone asks for it.
  */
 
-export const TATTS_REPORT = "PED01|ZTT#30S_a";
+export const TATTS_REPORT = "tatts"; // Arion's Tattersalls style (client.mjs REPORTS)
 export const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
 /** After a failed try, this long before the horse is tried again on her own. */
 export const RETRY_MS = 24 * 60 * 60 * 1000;

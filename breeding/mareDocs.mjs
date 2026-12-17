@@ -33,7 +33,8 @@ export const docKey = (name) =>
 export function kindOf(cells = []) {
   const t = cells.slice(1).join(" ").toLowerCase();
   if (/research document/.test(t)) return "research";
-  if (/tatts/.test(t)) return "tatts";
+  // the new site says "Catalogue Style Pedigree · Tattersalls style"
+  if (/tatts|tattersalls/.test(t)) return "tatts";
   return null;
 }
 
@@ -44,7 +45,8 @@ export function savedFor(reports = [], name) {
   const out = new Map();
   for (const r of reports ?? []) {
     const horse = String(r.cells?.[0] ?? "");
-    if (/^theoretical/i.test(horse) || docKey(horse) !== k) continue;
+    // a mating: "Theoretical" on the old list, "Sire (AUS) 2006 x Dam (IRE) 2022" on the new
+    if (/^theoretical/i.test(horse) || /\)\s*\d{4}\s+[x×]\s/i.test(horse) || docKey(horse) !== k) continue;
     const kind = kindOf(r.cells);
     if (!kind || out.has(kind)) continue;
     out.set(kind, { kind, label: r.label ?? null, expires: r.cells?.[r.cells.length - 1] ?? null, token: r.open?.token ?? null });
