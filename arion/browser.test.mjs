@@ -37,8 +37,11 @@ import {
   sessionKept,
   warmSession,
   withSession,
+  REFUSED_PAUSE_MS,
+  clearRefusal,
+  loginPausedUntil,
 } from "./browser.mjs";
-import { REPORTS_PATH } from "./client.mjs";
+import { REPORTS_PATH } from "./browser.mjs";
 
 test("a control's id is its name with the dollars swapped for underscores", () => {
   assert.equal(idOf("ctl00$MainContentArea$txtNamedHorse"), "#ctl00_MainContentArea_txtNamedHorse");
@@ -339,7 +342,7 @@ const CREDS = { ARION_USERNAME: "desk", ARION_PASSWORD: "pw" };
  * "signed in?" from a flag, and turns a posted login into a session. It counts
  * what was launched, loaded and logged in, which is what these tests are about.
  */
-function fakeLauncher({ acceptLogin = true } = {}) {
+function fakeLauncher({ acceptLogin = true, form = { posted: true } } = {}) {
   const seen = { launched: [], loads: 0, logins: 0, signedIn: false, routes: [] };
   const launch = async () => {
     let url = "about:blank";
@@ -353,8 +356,9 @@ function fakeLauncher({ acceptLogin = true } = {}) {
       evaluate: async (fn, arg) => {
         if (arg?.forms) {
           seen.logins += 1;
+          if (!form.posted) return form;
           if (acceptLogin) seen.signedIn = true;
-          return { posted: true };
+          return form;
         }
         return { yes: seen.signedIn };
       },
@@ -448,10 +452,43 @@ test("a session Arion has dropped is signed into again, in the same browser", as
 
 test("a refused login is said, and the browser is not kept", async () => {
   await closeSession();
+  clearRefusal();
   const { launch, seen } = fakeLauncher({ acceptLogin: false });
   await assert.rejects(withSession(async () => {}, { env: CREDS, launch }), (e) => e.code === "login" && e.status === 401);
   assert.equal(seen.launched[0].closed, true);
   assert.equal(sessionKept(), false);
+  clearRefusal();
+});
+
+test("a refused login is not tried again for the pause, unless the login changes", async () => {
+  await closeSession();
+  clearRefusal();
+  let t = 1_000_000;
+  const now = () => t;
+  const { launch, seen } = fakeLauncher({ acceptLogin: false });
+  await assert.rejects(withSession(async () => {}, { env: CREDS, launch, now }), (e) => e.code === "login");
+  await assert.rejects(withSession(async () => {}, { env: CREDS, launch, now }), (e) => e.code === "login" && /Not trying again/.test(e.message));
+  assert.equal(seen.logins, 1, "the second try sent nothing to Arion");
+  assert.ok(loginPausedUntil(t));
+  // a changed password is tried at once
+  await assert.rejects(withSession(async () => {}, { env: { ...CREDS, ARION_PASSWORD: "new" }, launch, now }), (e) => e.code === "login" && !/Not trying again/.test(e.message));
+  assert.equal(seen.logins, 2);
+  // and the same one again once the pause is over
+  t += REFUSED_PAUSE_MS + 1;
+  await assert.rejects(withSession(async () => {}, { env: { ...CREDS, ARION_PASSWORD: "new" }, launch, now }), (e) => !/Not trying again/.test(e.message));
+  assert.equal(seen.logins, 3);
+  clearRefusal();
+  await closeSession();
+});
+
+test("a page with no login form is not called a refused login, and Arion's move is named", async () => {
+  await closeSession();
+  const { launch, seen } = fakeLauncher({ form: { posted: false, moved: true, inputs: [] } });
+  await assert.rejects(withSession(async () => {}, { env: CREDS, launch }), (e) => e.code === "moved" && e.status === 502 && !/refused/.test(e.message));
+  assert.equal(seen.launched[0].closed, true);
+  const other = fakeLauncher({ form: { posted: false, inputs: ["x"] } });
+  await assert.rejects(withSession(async () => {}, { env: CREDS, launch: other.launch }), (e) => e.code === "login-shape");
+  await closeSession();
 });
 
 test("warming launches and signs in once, and leaves a kept browser as it is", async () => {

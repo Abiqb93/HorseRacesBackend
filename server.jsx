@@ -18935,7 +18935,11 @@ app.get("/api/arion/status", async (req, res) => {
       return res.json({ ...client.status(), error: err.message, code: err.code ?? "arion" });
     }
   }
-  return res.json(client.status());
+  // searches and reports run in the browser connection, which keeps its own
+  // pause after Arion refuses the login
+  const browser = await import("./arion/browser.mjs").catch(() => null);
+  const status = client.status();
+  return res.json({ ...status, loginPausedUntil: browser?.loginPausedUntil() ?? status.loginPausedUntil ?? null });
 });
 
 app.post("/api/arion/search", async (req, res) => {
