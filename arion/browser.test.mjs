@@ -42,6 +42,7 @@ import {
   clearRefusal,
   loginPausedUntil,
   loginShape,
+  sessionShown,
 } from "./browser.mjs";
 import { REPORTS_PATH } from "./browser.mjs";
 
@@ -364,7 +365,8 @@ function fakeLauncher({ acceptLogin = true, form = { posted: true }, landed = nu
           if (acceptLogin) seen.signedIn = true;
           return form;
         }
-        return { yes: seen.signedIn };
+        // a page without a session shows Arion's login form, as the site does
+        return { yes: seen.signedIn, offersLogin: !seen.signedIn };
       },
       waitForLoadState: async () => {},
       waitForTimeout: async () => {},
@@ -1015,4 +1017,21 @@ test("the status shows the stored login's shape and never its text", () => {
   assert.deepEqual(loginShape({}).user, { set: false });
   assert.doesNotMatch(JSON.stringify(got), /example|pa\$\$/);
   assert.match(got.startedAt, /^\d{4}-\d\d-\d\dT/);
+});
+
+test("a page still drawing is waited for, not read as signed out", async () => {
+  // Arion's header arrives a second or more after the load: blank, blank, then the session
+  const states = [{ yes: false }, { yes: false }, { yes: true, logoutForm: true }];
+  let reads = 0;
+  const page = { evaluate: async () => states[Math.min(reads++, states.length - 1)], url: () => "https://www.arion.co.nz/reports/pedigrees", waitForTimeout: async () => {} };
+  const got = await sessionShown(page, { wait: 5000 });
+  assert.equal(got.yes, true);
+  assert.equal(reads, 3);
+  // a login form is an answer at once: signed out, no waiting
+  let asked = 0;
+  const out = await sessionShown({ evaluate: async () => (asked++, { yes: false, offersLogin: true }), url: () => "x", waitForTimeout: async () => {} }, { wait: 5000 });
+  assert.deepEqual([out.yes, out.drawn, asked], [false, true, 1]);
+  // a page that never draws gives up when the wait runs out
+  const blank = await sessionShown({ evaluate: async () => ({ yes: false }), url: () => "x", waitForTimeout: async () => {} }, { wait: 30, poll: 5 });
+  assert.deepEqual([blank.yes, blank.drawn], [false, false]);
 });
