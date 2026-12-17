@@ -225,9 +225,10 @@ export async function signedIn(page) {
     const says = (re) => controls.some((el) => onScreen(el) && re.test(said(el)));
     const text = (document.body.textContent ?? "").replace(/\s+/g, " ");
     // the new site is ASP.NET Identity: a session shows a log out form and a
-    // link to the account; no session shows the password box
-    const logoutForm = [...document.querySelectorAll("form")].some((f) => /\/account\/logout/i.test(f.getAttribute("action") ?? ""));
-    const account = [...document.querySelectorAll("a")].some((a) => /\/account\/manage/i.test(a.getAttribute("href") ?? ""));
+    // link to the account; no session shows the password box. Arion writes
+    // the form's action without a leading slash (Account/Logout).
+    const logoutForm = [...document.querySelectorAll("form")].some((f) => /(^|\/)account\/logout\b/i.test(f.getAttribute("action") ?? ""));
+    const account = [...document.querySelectorAll("a")].some((a) => /(^|\/)account\/manage\b/i.test(a.getAttribute("href") ?? ""));
     const password = [...document.querySelectorAll('input[type="password"]')].some(onScreen);
     return {
       yes: (says(/^(log|sign)\s*out$/i) || logoutForm || account) && !password,
