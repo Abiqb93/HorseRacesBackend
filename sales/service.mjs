@@ -18,7 +18,7 @@ import zlib from "node:zlib";
 import fs from "node:fs";
 import path from "node:path";
 import { convert } from "./fx.mjs";
-import { ensureSalesSchema, backfillDamCountry, upsertLots, dropSuperseded, dropRekeyed, logImport, LOTS_TABLE, IMPORTS_TABLE } from "./store.mjs";
+import { ensureSalesSchema, backfillDamCountry, fillDamCountry, upsertLots, dropSuperseded, dropRekeyed, logImport, LOTS_TABLE, IMPORTS_TABLE } from "./store.mjs";
 import { TATTERSALLS, codeFor, fetchResults, reconcile } from "./tattersalls.mjs";
 import { fetchExport as fetchArqana } from "./arqana.mjs";
 import * as keeneland from "./keeneland.mjs";
@@ -873,6 +873,11 @@ export function createSalesService({ runQuery, log = console, fetchImpl = fetch,
       }
       feeData = null;
       return { accepted: true, part: part.name, rows: lines.length };
+    }
+    if (part.kind === "dam-country") {
+      const out = await fillDamCountry(runQuery, lines, { company: part.company });
+      await logImport(runQuery, { source: part.source ?? "seed", saleLabel: part.name, lots: out.filled, sold: 0, note: `dam country: ${out.filled} of ${out.rows} rows filled` });
+      return { accepted: true, part: part.name, ...out };
     }
     // A sale-year the house's own results hold is not overwritten by a workbook.
     const housed = new Set(
