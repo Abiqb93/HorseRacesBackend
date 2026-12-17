@@ -514,3 +514,45 @@ test("the dam country backfill: no backslash for MySQL to swallow, and only a na
   assert.equal(filled, 5012);
   assert.equal(seen.length, 2);
 });
+
+test("the dam country fill: matched on year, lot and dam within the company, and only where it is empty", async () => {
+  const { DAM_COUNTRY_FILL, fillDamCountry } = await import("./store.mjs");
+  const sql = DAM_COUNTRY_FILL(1, 2);
+  assert.ok(!sql.includes("\\"));
+  assert.match(sql, /SET dam_country = \?\s+WHERE dam_country IS NULL AND UPPER\(company\) LIKE \?/);
+  assert.match(sql, /\(dam_key, year, lot\) IN \(\(\?, \?, \?\), \(\?, \?, \?\)\)/);
+  assert.equal((sql.match(/\?/g) ?? []).length, 2 + 1 + 2 * 3);
+  const calls = [];
+  const out = await fillDamCountry(async (q, p) => (calls.push([q, p]), { affectedRows: p.length > 6 ? 2 : 1 }), [
+    { year: 2026, lot: "1", dam_key: "RASAN", dam_country: "GB" },
+    { year: 2025, lot: "9", dam_key: "RASAN", dam_country: "GB" },
+    { year: 2026, lot: "3", dam_key: "MAYBE", dam_country: "IRE" },
+    { year: 2026, lot: "4", dam_key: "NO COUNTRY", dam_country: null },
+    { year: 2026, lot: null, dam_key: "NO LOT", dam_country: "FR" },
+  ], { company: "Goffs" });
+  assert.deepEqual(out, { rows: 3, filled: 3 }, "a row without a country or a lot is left out");
+  assert.deepEqual(calls[0][1], ["GB", "GOFFS%", "RASAN", "RASAN", 2026, "1", "RASAN", 2025, "9"], "one country a statement, each dam once in its list");
+  assert.equal((calls[0][0].match(/\?/g) ?? []).length, calls[0][1].length);
+  assert.deepEqual(calls[1][1], ["IRE", "GOFFS%", "MAYBE", "MAYBE", 2026, "3"]);
+  await assert.rejects(fillDamCountry(async () => ({}), [], {}), /company/);
+});
+
+test("the Goffs dam country part: filed under the backend's Goffs keys, and its fingerprint is in the manifest", async () => {
+  const { damCountryRows } = await import("../scripts/goffs-dam-country.mjs");
+  const got = damCountryRows([{
+    tag: "UK/breeze-up-sale-2026", name: "Breeze Up Sale 2026", region: "UK", year: 2026,
+    lots: [
+      { lot_number: "1", sire: "Minzaal (IRE)", dam: "Rasan (GB)", year_of_birth: 2024, sex: "F", sold: true, offered: true, price: 13500 },
+      { lot_number: "2", sire: "Kodiac (GB)", dam: "No Country", year_of_birth: 2024, sex: "C", sold: true, offered: true, price: 9000 },
+    ],
+  }]);
+  assert.equal(got.lots, 2);
+  assert.equal(got.without, 1);
+  assert.deepEqual(got.rows, [{ sale_key: got.rows[0].sale_key, year: 2026, lot: "1", dam_key: "RASAN", dam_country: "GB" }]);
+  assert.match(got.rows[0].sale_key, /^GUK-/);
+  const { readFileSync } = await import("node:fs");
+  const manifest = JSON.parse(readFileSync(new URL("./seed-manifest.json", import.meta.url), "utf8"));
+  const part = manifest.parts.find((p) => p.kind === "dam-country");
+  assert.equal(part.company, "GOFFS");
+  assert.match(part.sha256, /^[0-9a-f]{64}$/);
+});

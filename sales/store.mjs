@@ -101,6 +101,38 @@ export async function backfillDamCountry(runQuery, { batch = 5000, max = 400 } =
   return filled;
 }
 
+/**
+ * The dam's country, filled in from a house's own results where a feed left it out (the Racing Post feed prints
+ * Goffs dams without one; goffs.com prints "Rasan (GB)"). A lot is matched on its year, lot number and dam, within
+ * the company's sales, and only a lot without a country is touched, so it is safe to run again. Returns the rows
+ * filled.
+ */
+export const DAM_COUNTRY_FILL = (dams, lots) =>
+  `UPDATE ${LOTS_TABLE} SET dam_country = ?
+    WHERE dam_country IS NULL AND UPPER(company) LIKE ?
+      AND dam_key IN (${Array(dams).fill("?").join(", ")})
+      AND (dam_key, year, lot) IN (${Array(lots).fill("(?, ?, ?)").join(", ")})`;
+
+export async function fillDamCountry(runQuery, rows, { company, batch = 500 } = {}) {
+  if (!company) throw new Error("fillDamCountry needs the company whose lots it fills");
+  const ok = rows.filter((r) => r?.dam_key && r?.lot && Number(r?.year) && /^[A-Z]{2,4}$/.test(String(r?.dam_country ?? "")));
+  const byCountry = new Map();
+  for (const r of ok) byCountry.set(r.dam_country, [...(byCountry.get(r.dam_country) ?? []), r]);
+  let filled = 0;
+  for (const [country, list] of byCountry) {
+    for (let i = 0; i < list.length; i += batch) {
+      const chunk = list.slice(i, i + batch);
+      const dams = [...new Set(chunk.map((x) => String(x.dam_key)))];
+      const r = await runQuery(DAM_COUNTRY_FILL(dams.length, chunk.length), [
+        country, `${String(company).toUpperCase()}%`, ...dams,
+        ...chunk.flatMap((x) => [String(x.dam_key), Number(x.year), String(x.lot)]),
+      ]);
+      filled += Number(r?.affectedRows ?? 0);
+    }
+  }
+  return { rows: ok.length, filled };
+}
+
 /** A lot's identity, hashed: sale, year, the sale's own label, lot number, dam. */
 export const lotHash = (l) =>
   crypto.createHash("sha1").update(`${l.sale_key}|${l.year}|${l.sale_label ?? ""}|${l.lot ?? ""}|${l.dam_key ?? ""}`).digest("hex");

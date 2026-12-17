@@ -105,6 +105,16 @@
       "rows": 1043,
       "bytes": 6940,
       "sha256": "69df2bd79296bd31d66fad73c7a17876e7b32b319f84db1a6eab8035d04ac127"
+    },
+    {
+      "name": "goffs-dam-country-2015-2026",
+      "kind": "dam-country",
+      "source": "goffs-dam-country",
+      "company": "GOFFS",
+      "rows": 31400,
+      "bytes": 352843,
+      "from": "horses-website-deployed data/foals/goffs-results.ndjson.gz (sha256 89fa463fd6b2c5bb6a83a49c4b9f491a2dc6ca477c5a7d2118a250644edac04d), built by scripts/goffs-dam-country.mjs",
+      "sha256": "2b70f69fb175a85d17ab5a1b4b68a450090425fbb06a03e000c9dfb56b215718"
     }
   ]
 }
