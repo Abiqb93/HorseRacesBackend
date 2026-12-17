@@ -253,6 +253,25 @@ export async function signedIn(page) {
 }
 
 /**
+ * The session as the page shows it once the page has drawn. Arion's new site
+ * draws its header a second or more after the load (1.4 to 3.2 s on 17
+ * December 2026), and a page caught before then shows neither a log out form
+ * nor a login form: read once, that blank page passed for signed out, and
+ * three of them in a row failed a search as "signed out each time". So read
+ * until the page shows a session, a login form, an error or the login page,
+ * or `wait` runs out.
+ */
+export async function sessionShown(page, { wait = 20000, poll = 250 } = {}) {
+  const until = Date.now() + wait;
+  for (;;) {
+    const state = await signedIn(page);
+    const drawn = state.yes || state.offersLogin || Boolean(state.failure) || /\/account\/login/i.test(String(page.url?.() ?? ""));
+    if (drawn || Date.now() >= until) return { ...state, drawn };
+    await (page.waitForTimeout ? page.waitForTimeout(poll) : new Promise((r) => setTimeout(r, poll)));
+  }
+}
+
+/**
  * The login form on Arion's new site: an email address and a password, posted
  * with the page's own Sign in button. The pedigrees page carries the same form
  * when logged out, as does /Account/Login.
@@ -980,20 +999,20 @@ export async function withSession(fn, { env = process.env, launch = launchChromi
     // sent on can read signed out a moment later. A login Arion takes cannot
     // lock the account, so one it takes is tried up to three times; a login
     // it refuses, never twice.
-    for (let tries = 1; !(await signedIn(page)).yes; tries += 1) {
+    for (let tries = 1; !(await sessionShown(page)).yes; tries += 1) {
       s.showing = null;
       const sent = await signIn(page, env.ARION_USERNAME, env.ARION_PASSWORD);
       if (sent && sent.posted === false) throw notSent(sent);
-      const after = await signedIn(page);
+      const after = await sessionShown(page);
       if (after.yes) break;
       if (refusedHere(page, after)) {
         noteRefused(env, after.failure, now);
         throw new ArionError(`Arion refused your login${after.failure ? `: ${after.failure}` : ""}`, { status: 401, code: "login" });
       }
       await reloadReports(page, s);
-      if (tries >= 3 && !(await signedIn(page)).yes) {
+      if (tries >= 3 && !(await sessionShown(page)).yes) {
         throw new ArionError(
-          "Arion accepted the login three times but showed this session signed out each time. The account may be signed in somewhere else at the same time; try again in a moment.",
+          "Arion accepted the login three times but its page showed no session each time, even after waiting for it to draw. Arion may be slow or down; try again in a minute.",
           { status: 503, code: "signed-out" },
         );
       }
