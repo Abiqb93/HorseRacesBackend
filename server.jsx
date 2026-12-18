@@ -3595,6 +3595,47 @@ app.patch("/api/horseTracking/:id/identity", async (req, res) => {
   }
 });
 
+// PATCH / DELETE: change or remove one comment the user saved (Review List).
+app.patch("/api/horseTracking/:id/note", async (req, res) => {
+  const user = req.query.user || req.body?.user;
+  const text = String(req.body?.note ?? "").trim();
+  if (!user) return res.status(400).json({ error: "Missing user parameter" });
+  if (!text) return res.status(400).json({ error: "A comment cannot be empty. Delete it instead." });
+  try {
+    const { noteRefusal, editedNote } = await import("./home/trackerNotes.mjs");
+    const [row] = await runQuery("SELECT * FROM horse_tracking WHERE id = ? AND User = ? LIMIT 1", [req.params.id, user]);
+    const refusal = noteRefusal(row);
+    if (refusal) return res.status(row ? 422 : 404).json({ error: refusal });
+    const note = editedNote(row, text);
+    await runQuery("UPDATE horse_tracking SET note = ? WHERE id = ? AND User = ?", [note, row.id, user]);
+    return res.json({ id: row.id, note });
+  } catch (err) {
+    console.error("Error editing tracker comment:", err);
+    return res.status(500).json({ error: "Database error" });
+  }
+});
+
+app.delete("/api/horseTracking/:id/note", async (req, res) => {
+  const user = req.query.user || req.body?.user;
+  if (!user) return res.status(400).json({ error: "Missing user parameter" });
+  try {
+    const { noteRefusal, deleteAction } = await import("./home/trackerNotes.mjs");
+    const [row] = await runQuery("SELECT * FROM horse_tracking WHERE id = ? AND User = ? LIMIT 1", [req.params.id, user]);
+    const refusal = noteRefusal(row);
+    if (refusal) return res.status(row ? 422 : 404).json({ error: refusal });
+    const action = deleteAction(row);
+    if (action.kind === "update") {
+      await runQuery("UPDATE horse_tracking SET note = ? WHERE id = ? AND User = ?", [action.note, row.id, user]);
+    } else {
+      await runQuery("DELETE FROM horse_tracking WHERE id = ? AND User = ?", [row.id, user]);
+    }
+    return res.json({ id: row.id, deleted: action.kind === "delete" });
+  } catch (err) {
+    console.error("Error deleting tracker comment:", err);
+    return res.status(500).json({ error: "Database error" });
+  }
+});
+
 app.patch("/api/horseTracking/:horseName/type", (req, res) => {
   const { horseName } = req.params;
   const { user } = req.query;
