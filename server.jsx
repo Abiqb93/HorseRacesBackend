@@ -6759,6 +6759,7 @@ db.query(
 
 const loadMares = () => import("./breeding/mares.mjs");
 const loadMareNotes = () => import("./breeding/mareNotes.mjs");
+const loadDamTracking = () => import("./breeding/damTracking.mjs");
 
 // A mare's matings notes, every season's, for one user: ?mare=<name>&year=<foaling year>.
 app.get("/api/mare-notes/:userId", async (req, res) => {
@@ -7217,7 +7218,14 @@ app.post("/api/mares", express.json(), async (req, res) => {
       ],
     );
     const id = result?.insertId ?? null;
-    res.status(201).json({ ok: true, id, created: true, pedigree: id ? await fetchPedigreeFor(id) : null });
+    // A new mare is tracked as a dam too, so her progeny reach the home page as they run (breeding/damTracking.mjs).
+    // A failure here leaves the mare saved and says so in the log; the home lists are rebuilt for the user after.
+    const damTracked = await loadDamTracking().then(({ trackMareAsDam }) => trackMareAsDam({ runQuery, userId, horseName })).catch((err) => {
+      console.warn("[my_mares] dam tracking for", horseName, "failed:", err.message);
+      return "failed";
+    });
+    if (damTracked === "added") homeBuilder().then((hb) => hb.rebuildSoon(userId)).catch(() => {});
+    res.status(201).json({ ok: true, id, created: true, damTracked, pedigree: id ? await fetchPedigreeFor(id) : null });
   } catch (err) {
     console.error("my_mares insert failed:", err.message);
     res.status(500).json({ error: "database error", detail: err.message });
