@@ -79,8 +79,8 @@ const FIELDS = {
   horse: ["Horse", "Horse Name", "horseName", "horse"],
   day: ["FixtureDate", "Date", "date", "meetingDate"],
   course: ["FixtureTrack", "Racecourse", "Track", "track", "Course", "course"],
-  time: ["RaceTime", "Start", "time", "Time"],
-  race: ["RaceTitle", "Race", "title"],
+  time: ["RaceTime", "Start", "Race Time", "time", "Time"],
+  race: ["RaceTitle", "Race", "Race Title", "title"],
   distance: ["Distance", "distance"],
   jockey: ["Rider", "Jockey", "jockey"],
   trainer: ["Trainer", "trainer"],
@@ -110,6 +110,7 @@ export function normalise(table, r) {
   o.courseKey = courseKey(o.course);
   if (!o.horseKey || !o.day) return null;
   o.runner = `${o.horseKey}|${o.day}|${o.courseKey || o.time}`;
+  Object.defineProperty(o, "src", { value: r, enumerable: false });
   return o;
 }
 
@@ -137,6 +138,12 @@ export function mergeRunners(records) {
     m.lead_table = list[0].table;
     m.merged_from = [...new Set(list.map((r) => r.table))].join(",");
     m.records = list.length;
+    // The lead table's own row, a blank in it filled from the others' rows by
+    // the same column name, so a page reads it as it reads that table.
+    const raw = { ...(list[0].src || {}) };
+    for (const r of list.slice(1)) for (const [k, v] of Object.entries(r.src || {})) if (blank(raw[k]) && !blank(v)) raw[k] = v;
+    if (list.length > 1) raw.mergedFrom = m.merged_from.split(",");
+    Object.defineProperty(m, "raw", { value: raw, enumerable: false });
     out.push(m);
   }
   return out;

@@ -71,3 +71,18 @@ test("mergeTables: the same horse on one day at two courses stays two runners", 
   });
   assert.equal(counts.runners, 2);
 });
+
+test("mergeTables: raw keeps the lead table's own row, blanks filled by column name", () => {
+  const { runners } = mergeTables({
+    RacesAndEntries: [{ Horse: "Morrophore", FixtureTrack: "DEAUVILLE", FixtureDate: "Monday 21  December 2026", RaceTime: "6.00pm", Rider: "", source: "France" }],
+    FranceRaceRecords: [{ Horse: "MORROPHORE", Racecourse: "DEAUVILLE", Date: "2026-12-21", Start: "19:00", Jockey: "T. Bachelot", Rider: "T Bachelot" }],
+  });
+  const raw = runners[0].raw;
+  assert.equal(raw.Horse, "Morrophore");
+  assert.equal(raw.RaceTime, "6.00pm");
+  assert.equal(raw.Rider, "T Bachelot");
+  assert.equal(raw.Jockey, "T. Bachelot");
+  assert.equal(raw.source, "France");
+  assert.deepEqual(raw.mergedFrom, ["RacesAndEntries", "FranceRaceRecords"]);
+  assert.equal(Object.keys(runners[0]).includes("raw"), false);
+});
