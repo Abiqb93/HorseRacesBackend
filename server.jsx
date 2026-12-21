@@ -4314,20 +4314,34 @@ const buildRunnersMerged = async (why) => {
   setTimeout(() => buildRunnersMerged("start"), 60000);
 }
 
-// ?from=YYYY-MM-DD&to=YYYY-MM-DD&horse=Name: merged runners, one a runner.
-app.get('/api/runners/merged', async (req, res) => {
+// ?from=YYYY-MM-DD&to=YYYY-MM-DD&horse=Name&horses=A,B: merged runners, one a runner.
+// POST the same as JSON for a long list of horses.
+const runnerQuery = async (src) => {
+  const { horseKey } = await import("./runners/sameRunner.mjs");
   const day = (v) => (/^\d{4}-\d{2}-\d{2}$/.test(String(v ?? "")) ? String(v) : undefined);
+  const list = [
+    ...(Array.isArray(src.horses) ? src.horses : String(src.horses ?? "").split(",")),
+    src.horse,
+  ].map((h) => horseKey(h)).filter(Boolean);
+  return { from: day(src.from), to: day(src.to), horseKeys: [...new Set(list)] };
+};
+const runnersRoute = (read) => async (req, res) => {
   try {
-    const { readMergedRunners } = await loadRunners();
-    const { horseKey } = await import("./runners/sameRunner.mjs");
-    const horse = String(req.query.horse ?? "").trim();
-    const data = await readMergedRunners(db, { from: day(req.query.from), to: day(req.query.to), horseKey: horse ? horseKey(horse) : undefined });
-    return res.json({ builtAt: runnersMerged.builtAt, data });
+    const opts = await runnerQuery(req.method === "POST" ? req.body || {} : req.query);
+    const mod = await loadRunners();
+    return res.json({ builtAt: runnersMerged.builtAt, ...(await read(mod, opts)) });
   } catch (err) {
     console.error("[runners] read:", err.message);
     return res.status(503).json({ error: "Merged runners not ready", details: err.message });
   }
-});
+};
+const readRows = (m, o) => m.readMergedRunners(db, o).then((data) => ({ data }));
+// The six tables' shapes, every runner once, filed under the table that leads it.
+const readFeeds = (m, o) => m.readMergedFeeds(db, o).then((tables) => ({ tables }));
+app.get('/api/runners/merged', runnersRoute(readRows));
+app.post('/api/runners/merged', runnersRoute(readRows));
+app.get('/api/runners/feeds', runnersRoute(readFeeds));
+app.post('/api/runners/feeds', runnersRoute(readFeeds));
 app.get('/api/runners/status', (req, res) => res.json(runnersMerged));
 
 // The user's lists as last built: { version, userId, day, builtAt, aux, dash }.

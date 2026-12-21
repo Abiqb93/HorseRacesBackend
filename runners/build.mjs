@@ -9,7 +9,7 @@
 import { TABLES, mergeTables } from "./sameRunner.mjs";
 
 export const TABLE = "runners_merged";
-const BATCH = 1000;
+const BATCH = 500;
 
 const q = (db, sql, params = []) =>
   new Promise((resolve, reject) =>
@@ -41,6 +41,7 @@ const COLS = [
   ["lead_table", "VARCHAR(40)"],
   ["merged_from", "VARCHAR(200)"],
   ["records", "INT"],
+  ["raw", "MEDIUMTEXT"],
 ];
 
 const cut = (v, type) => {
@@ -82,7 +83,7 @@ export async function buildMergedRunners(db, { dryRun = false } = {}) {
   ) DEFAULT CHARSET=utf8mb4`);
   for (let i = 0; i < runners.length; i += BATCH) {
     const batch = runners.slice(i, i + BATCH);
-    const values = batch.map((r) => COLS.map(([c, t]) => cut(r[c], t)));
+    const values = batch.map((r) => COLS.map(([c, t]) => (c === "raw" ? JSON.stringify(r.raw || {}) : cut(r[c], t))));
     await q(db, `INSERT INTO ${next} (${COLS.map(([c]) => `\`${c}\``).join(",")}) VALUES ?`, [values]);
   }
   const [{ n }] = await q(db, `SELECT COUNT(*) AS n FROM ${next}`);
@@ -99,12 +100,33 @@ export async function buildMergedRunners(db, { dryRun = false } = {}) {
   return { ...result, written: n, ms: Date.now() - started };
 }
 
-/** Rows for the site: from a day on, optionally one horse (any case, any suffix). */
-export async function readMergedRunners(db, { from, to, horseKey } = {}) {
+const whereOf = ({ from, to, horseKeys } = {}) => {
   const where = [];
   const params = [];
   if (from) { where.push("day >= ?"); params.push(from); }
   if (to) { where.push("day <= ?"); params.push(to); }
-  if (horseKey) { where.push("horse_key = ?"); params.push(horseKey); }
-  return q(db, `SELECT * FROM ${TABLE}${where.length ? ` WHERE ${where.join(" AND ")}` : ""} ORDER BY day, time, course_key, horse_key`, params);
+  if (horseKeys?.length) { where.push("horse_key IN (?)"); params.push(horseKeys); }
+  return { sql: where.length ? ` WHERE ${where.join(" AND ")}` : "", params };
+};
+
+/** Rows for the site, one a runner: from and to are days, horseKeys sameRunner keys. */
+export async function readMergedRunners(db, opts = {}) {
+  const w = whereOf(opts);
+  const cols = COLS.filter(([c]) => c !== "raw" && c !== "day").map(([c]) => `\`${c}\``).join(",");
+  return q(db, `SELECT ${cols}, DATE_FORMAT(day, '%Y-%m-%d') AS day FROM ${TABLE}${w.sql} ORDER BY day, time, course_key, horse_key`, w.params);
+}
+
+/**
+ * The merged rows in the six tables' own shapes: { RacesAndEntries: [...], ... },
+ * each row filed under the table that leads it, so a page that read the six
+ * tables reads this instead and finds every runner once.
+ */
+export async function readMergedFeeds(db, opts = {}) {
+  const w = whereOf(opts);
+  const rows = await q(db, `SELECT lead_table, raw FROM ${TABLE}${w.sql}`, w.params);
+  const tables = Object.fromEntries(TABLES.map((t) => [t, []]));
+  for (const r of rows) {
+    try { (tables[r.lead_table] ||= []).push(JSON.parse(r.raw)); } catch { /* a row that will not parse is left out */ }
+  }
+  return tables;
 }
