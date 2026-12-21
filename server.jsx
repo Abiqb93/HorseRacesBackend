@@ -4285,6 +4285,51 @@ const homeBuilder = () => {
     .catch((err) => console.warn("[home] start:", err.message)), 90000);
 }
 
+/**
+ * runners_merged: one row a runner across the six entry tables
+ * (runners/build.mjs), so pages read the merge instead of making it on load
+ * (21 December 2026: "run it in the background to merge data in the database
+ * layer, not front end / page loads"). Built ten minutes before each home
+ * round, at 03:30, and once after a start. The source tables are only read.
+ */
+const loadRunners = () => import("./runners/build.mjs");
+const runnersMerged = { state: "not built", builtAt: null, counts: null, error: null };
+const buildRunnersMerged = async (why) => {
+  if (runnersMerged.state === "building") return;
+  runnersMerged.state = "building";
+  try {
+    const { buildMergedRunners } = await loadRunners();
+    const r = await buildMergedRunners(db);
+    Object.assign(runnersMerged, { state: "ready", builtAt: r.builtAt, counts: r, error: null });
+    console.log(`[runners] ${why}: ${r.rowsIn} rows in, ${r.runners} runners out, ${r.recordsFolded} records folded, ${r.ms} ms`);
+  } catch (err) {
+    Object.assign(runnersMerged, { state: "failed", error: err.message });
+    console.warn("[runners]", why, err.message);
+  }
+};
+{
+  const cron = require("node-cron");
+  cron.schedule("50 6-20/2 * * *", () => buildRunnersMerged("day"), { timezone: "Europe/London" });
+  cron.schedule("30 3 * * *", () => buildRunnersMerged("night"), { timezone: "Europe/London" });
+  setTimeout(() => buildRunnersMerged("start"), 60000);
+}
+
+// ?from=YYYY-MM-DD&to=YYYY-MM-DD&horse=Name: merged runners, one a runner.
+app.get('/api/runners/merged', async (req, res) => {
+  const day = (v) => (/^\d{4}-\d{2}-\d{2}$/.test(String(v ?? "")) ? String(v) : undefined);
+  try {
+    const { readMergedRunners } = await loadRunners();
+    const { horseKey } = await import("./runners/sameRunner.mjs");
+    const horse = String(req.query.horse ?? "").trim();
+    const data = await readMergedRunners(db, { from: day(req.query.from), to: day(req.query.to), horseKey: horse ? horseKey(horse) : undefined });
+    return res.json({ builtAt: runnersMerged.builtAt, data });
+  } catch (err) {
+    console.error("[runners] read:", err.message);
+    return res.status(503).json({ error: "Merged runners not ready", details: err.message });
+  }
+});
+app.get('/api/runners/status', (req, res) => res.json(runnersMerged));
+
 // The user's lists as last built: { version, userId, day, builtAt, aux, dash }.
 app.get('/api/home/dashboard', async (req, res) => {
   const user = String(req.query.user ?? "").trim();
