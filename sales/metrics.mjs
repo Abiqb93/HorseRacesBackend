@@ -113,12 +113,13 @@ export function preferHouses(lots, houses) {
  * sales/bloodhorse.mjs): its lot is left out wherever any other source holds
  * the same house, sale year, dam and sire, so the New Zealand workbook's
  * Karaka rows, in their own currency, stand where both have the horse.
+ * A lot `settled` says yes to has been matched lot by lot already and stays.
  */
-export function lastResort(lots, sources) {
+export function lastResort(lots, sources, { settled = () => false } = {}) {
   const key = (l) => `${houseOf(l.company)}|${l.year}|${l.dam_key}|${l.sire_key ?? ""}`;
   const held = new Set();
   for (const l of lots) if (!sources.has(l.source) && l.dam_key) held.add(key(l));
-  const kept = lots.filter((l) => !sources.has(l.source) || !l.dam_key || !held.has(key(l)));
+  const kept = lots.filter((l) => !sources.has(l.source) || !l.dam_key || settled(l) || !held.has(key(l)));
   return { lots: kept, dropped: lots.length - kept.length };
 }
 
