@@ -61,6 +61,7 @@ export const LAST_RESORT = new Set(["bloodhorse"]);
 export const HOUSE_SOURCES = ["tattersalls", "arqana", ...Object.keys(FEEDS).filter((k) => !LAST_RESORT.has(k)), "goffs"];
 import { KINDS, marketTable, marketLines, marketMedians, sireMedians, sireTable, hitTable, damRecord, feeFinder, figures, preferHouses, oneLotOnce, lastResort } from "./metrics.mjs";
 import { nameKey } from "./normalise.mjs";
+import { cleanNzb, isNzb } from "./nzb.mjs";
 import { lotLink } from "./links.mjs";
 import { runnerSales } from "./runners.mjs";
 import { breedingLots } from "./breeding.mjs";
@@ -127,6 +128,7 @@ export function slim(r) {
     sale_tier: r.sale_tier ?? null,
     region: shared(r.region),
     year: r.year,
+    sale_month: shared(r.sale_month ?? null),
     sale_type: shared(r.sale_type),
     lot: r.lot ?? null,
     sire: shared(r.sire ?? null),
@@ -219,7 +221,7 @@ export function createSalesService({ runQuery, log = console, fetchImpl = fetch,
       const raw = [];
       for (let after = 0; ; ) {
         const page = await runQuery(
-          `SELECT /*+ MAX_EXECUTION_TIME(240000) */ id, source, company, sale_key, sale_name, sale_tier, region, year, sale_type, lot, sire, sire_key, dam_key,
+          `SELECT /*+ MAX_EXECUTION_TIME(240000) */ id, source, company, sale_key, sale_name, sale_tier, region, year, sale_month, sale_type, lot, sire, sire_key, dam_key,
                   sex, foaling_year, vendor, buyer, status, after_sale, price, bid, currency, price_gbp
              FROM ${LOTS_TABLE} WHERE id > ? ORDER BY id LIMIT ${Number(buildPage)}`,
           [after],
@@ -232,8 +234,10 @@ export function createSalesService({ runQuery, log = console, fetchImpl = fetch,
       }
       // A horse a house's results hold is read from them, not a workbook too;
       // and a lot a feed lists on two pages of one sale is read once.
-      const preferred = preferHouses(raw, new Set(HOUSE_SOURCES));
-      const { lots, dropped: twice } = oneLotOnce(lastResort(preferred.lots, LAST_RESORT).lots);
+      // New Zealand Bloodstock's lots, held under three sources' names, are settled lot by lot first (sales/nzb.mjs) and
+      // so left alone after it: by horse and year, a yearling of January sold on in November would give way to itself.
+      const preferred = preferHouses(cleanNzb(raw), new Set(HOUSE_SOURCES));
+      const { lots, dropped: twice } = oneLotOnce(lastResort(preferred.lots, LAST_RESORT, { settled: isNzb }).lots);
       const dropped = preferred.dropped;
       const fees = await loadFees();
       const lines = marketLines(lots, fees.feeFor);
@@ -327,12 +331,15 @@ export function createSalesService({ runQuery, log = console, fetchImpl = fetch,
    * A sire's lots with the horse, the dam and the sale month, read from the lots table (the index keeps none of the
    * three). Mill Ridge's sales results (3 December 2026: "sales results by our stallions, ordered by recency and top sale
    * price ... match the breeder"). A lot two feeds hold is kept once, the house's own results first, as the index does.
+   * `raw` gives New Zealand Bloodstock's lots as the table holds them, copies and all: the site's sales record is built off it.
    */
-  async function sireLots(key, { region = null, from = null } = {}) {
+  async function sireLots(key, { region = null, from = null, raw = false } = {}) {
     const k = nameKey(key);
     const where = ["sire_key = ?"];
     const params = [k];
-    if (region) { where.push("region = ?"); params.push(region); }
+    // some of New Zealand's lots of 2015-2017 are held under an Australian sale's name (sales/nzb.mjs)
+    if (region === "NZ" && !raw) where.push("region IN ('NZ', 'AUS')");
+    else if (region) { where.push("region = ?"); params.push(region); }
     if (from) { where.push("year >= ?"); params.push(Number(from)); }
     const rows = await runQuery(
       `SELECT /*+ MAX_EXECUTION_TIME(60000) */ source, company, sale_key, sale_name, region, year, sale_month, sale_type, lot, horse, sire, dam,
@@ -346,7 +353,9 @@ export function createSalesService({ runQuery, log = console, fetchImpl = fetch,
       const had = best.get(id);
       if (!had || (HOUSE_SOURCES.includes(r.source) && !HOUSE_SOURCES.includes(had.source))) best.set(id, r);
     }
-    const lots = [...best.values()].map((r) => ({ ...r, price: r.price == null ? null : Number(r.price), bid: r.bid == null ? null : Number(r.bid) }));
+    const held = [...best.values()].map((r) => ({ ...r, price: r.price == null ? null : Number(r.price), bid: r.bid == null ? null : Number(r.bid) }));
+    // at_hammer: a New Zealand price needs nothing more done to it
+    const lots = raw ? held : cleanNzb(held).filter((l) => !/^(AUS|NZ)$/.test(region ?? "") || l.region === region).map((l) => (l.region === "NZ" ? { ...l, at_hammer: 1 } : l));
     lots.sort((a, b) => String(b.sale_month ?? b.year).localeCompare(String(a.sale_month ?? a.year)) || (b.price ?? 0) - (a.price ?? 0));
     return { sireKey: k, total: lots.length, lots };
   }
@@ -375,7 +384,7 @@ export function createSalesService({ runQuery, log = console, fetchImpl = fetch,
       if (!had || rank(r) > rank(had)) best.set(id, r);
     }
     const n = (v) => (v == null ? null : Number(v));
-    const lots = [...best.values()].map((r) => ({
+    const lots = cleanNzb([...best.values()]).map((r) => ({
       year: r.year, month: r.sale_month ?? null, company: r.company ?? null, sale: r.sale_name ?? r.sale_key, saleKey: r.sale_key, saleCode: r.sale_label ?? null,
       region: r.region ?? null, type: r.sale_type, lot: r.lot ?? null, horse: r.horse ?? null, sire: r.sire ?? null, dam: r.dam ?? null,
       damCountry: r.dam_country ?? null, sex: r.sex ?? null,
