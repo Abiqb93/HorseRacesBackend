@@ -19257,7 +19257,8 @@ async function arionSiteCheck(req, res, report) {
   const httpError = (status, message) => Object.assign(new Error(message), { status });
   // XML fields are added dynamically by the notebook. Prefer the first existing
   // column; /api/larry/status exposes the actual resolution and unmapped fields.
-  // Candidate names not visible in the notebook preview require live validation.
+  // Primary names are verified against sample_results.csv (100 rows, 107 columns).
+  // Optional fields in declarations still require live schema discovery.
   const aliases = {
     horseName: ["Horse_HorseName"],
     sireName: ["Horse_SireName", "Horse_Sire"],
@@ -19268,43 +19269,123 @@ async function arionSiteCheck(req, res, report) {
     trainerFullName: ["Horse_TrainerName", "Horse_Trainer"],
     horseAge: ["Horse_HorseAge", "Horse_Age"],
     horseGender: ["Horse_HorseSex", "Horse_Sex", "Horse_Gender"],
-    horseColour: ["Horse_HorseColour", "Horse_Colour", "Horse_Color"],
+    horseColour: ["Horse_CoatColour", "Horse_HorseColour", "Horse_Colour", "Horse_Color"],
     horseCode: ["HorseID"],
     raceId: ["RaceID"],
     meetingDate: ["Meeting_MeetingDate"],
     countryCode: ["Meeting_CountryAbbrev"],
     courseName: ["Meeting_TrackName"],
+    horseCountry: ["Horse_FoalingCountry"],
     horseCountryCode: ["Horse_FoalingCountry"],
+    sireCountry: ["Horse_SireFoalingCountry"],
+    damCountry: ["Horse_DamFoalingCountry"],
+    sourceHorseId: ["HorseID"],
+    sourceRaceId: ["RaceID"],
+    sourceRunnerId: ["RunnerID"],
+    breed: ["Horse_Breed", "Race_BreedRestriction"],
+    clothNumber: ["Horse_Saddlecloth", "Horse_ClothNumber"],
+    headGear: ["Horse_GearWorn"],
+    raceSurfaceName: ["Race_Surface"],
+    larryJumpsRace: ["Race_JumpsRace"],
+    larryRaceGroup: ["Race_RaceGroup"],
+    larryRaceGroupLocal: ["Race_RaceGroupLocal"],
+    raceCategory: ["Race_ClassRestriction"],
     foalingDate: ["Horse_FoalingDate", "Horse_DateOfBirth", "Horse_DOB"],
     raceNumber: ["Race_RaceNo"],
     raceTitle: ["Race_RaceName", "Race_RaceTitle", "Race_Title"],
-    scheduledTimeOfRaceLocal: ["Race_RaceTimeLocal", "Race_LocalRaceTime", "Race_ScheduledTimeLocal", "Race_LocalStartTime"],
+    scheduledTimeOfRaceLocal: ["Race_RaceStartTime", "Race_RaceTimeLocal", "Race_LocalRaceTime", "Race_ScheduledTimeLocal", "Race_LocalStartTime"],
     raceType: ["Race_RaceType"],
-    raceClass: ["Race_RaceClass", "Race_Class"],
-    going: ["Race_Going", "Race_TrackCondition", "Race_TrackRating"],
-    distanceMetres: ["Race_DistanceMetres", "Race_DistanceMeters", "Race_DistanceInMetres"],
-    numberOfRunners: ["Race_NumberOfRunners", "Race_NoOfRunners", "Race_Runners", "Race_FieldSize"],
+    raceClass: ["Race_ClassRestriction", "Race_RaceClass", "Race_Class"],
+    going: ["Race_GoingName", "Race_Going", "Race_TrackCondition", "Race_TrackRating", "Meeting_GoingDesc"],
+    distanceMetres: ["Race_Distance", "Race_DistanceMetres", "Race_DistanceMeters", "Race_DistanceInMetres"],
+    numberOfRunners: ["Race_NoOfStarters", "Race_NumberOfRunners", "Race_NoOfRunners", "Race_Runners", "Race_FieldSize"],
     positionOfficial: ["Horse_FinishPosition", "Horse_FinishingPosition", "Horse_Position", "Horse_Place", "Horse_FinishPos"],
     draw: ["Horse_Barrier", "Horse_Draw", "Horse_BarrierNo"],
     nonRunner: ["Horse_NonRunner", "Horse_IsNonRunner", "Horse_Scratched", "Horse_IsScratched"],
-    finishingTime: ["Horse_FinishTime"],
-    // No Timeform performance/timefigure, odds conversion, handicapping-unit,
-    // prize currency, or silk-image approximations. Return null instead.
+    finishingTime: ["Race_OfficialTime"],
+    horseFinishingTime: ["Horse_FinishTime"],
+    ispDecimal: ["Horse_PriceSP"],
+    ispFavText: ["Horse_FavouriteIndicator"],
+    larryBeatenMargin: ["Horse_BeatenMargin"],
+    prizeFundReported: ["Race_RacePrizemoney"],
+    prizeMoneyWonReported: ["Horse_Prizemoney"],
+    prizeFundUSD: ["Race_RacePrizemoneyUSD"],
+    prizeMoneyWonUSD: ["Horse_PrizemoneyUSD"],
+    larryHandicapWeightKg: ["Horse_HandicapWeight"],
+    weightAdjustment: ["Horse_WeightAdjustment"],
+    larryOfficialRating: ["Horse_OffHcapMark"],
+    toteFinalPrice: ["Horse_ToteFinal"],
+    deadHeat: ["Horse_DeadHeat"],
+    disqualified: ["Horse_Disqualified"],
+    silkDescription: ["Horse_Silks"],
+    jockeySourceId: ["Horse_JockeyID"],
+    trainerSourceId: ["Horse_TrainerID"],
+    raceConditions: ["Race_RaceConditions"],
+    larryHorseComment: ["Horse_Comment"],
+    larryStewardsComment: ["Horse_StewardsComment"],
+    // No Timeform-specific rating, odds/tote substitution, prize currency conversion,
+    // actual carried-weight assumption, or silk image inference.
   };
   const filterFields = {
     horseName: "horseName", horseCode: "horseCode", sireName: "sireName",
     damName: "damName", damsireName: "damsireName", courseName: "courseName",
-    countryCode: "countryCode", ownerFullName: "ownerFullName",
+    countryCode: "countryCode", horseCountry: "horseCountry", horseCountryCode: "horseCountry",
+    sourceHorseId: "sourceHorseId", sourceRaceId: "sourceRaceId", ownerFullName: "ownerFullName",
     ownerLatest: "ownerFullName", jockeyFullName: "jockeyFullName",
     jockeyLatest: "jockeyFullName", trainerFullName: "trainerFullName",
     raceId: "raceId", raceNumber: "raceNumber",
   };
-  const numeric = new Set(["horseAge", "raceNumber", "distanceMetres", "numberOfRunners", "positionOfficial", "draw", "finishingTime"]);
+  const numeric = new Set(["horseAge", "raceNumber", "distanceMetres", "numberOfRunners", "positionOfficial", "draw", "clothNumber",
+    "horseFinishingTime", "larryBeatenMargin", "prizeFundReported", "prizeMoneyWonReported", "prizeFundUSD", "prizeMoneyWonUSD",
+    "larryHandicapWeightKg", "weightAdjustment", "larryOfficialRating", "toteFinalPrice"]);
+  // Existing warehouse uses non-ISO labels in several countries. Preserve
+  // unknown abbreviations instead of silently inventing a convention.
+  const countryGroups = [
+    ["GBR","GB","UK"], ["FRA","FR"], ["HGK","HK","HKG"],
+    ["IRE","IE","IRL"], ["GER","DE","DEU"], ["ITY","IT","ITA"],
+    ["AUS","AU"], ["USA","US"], ["CAN","CA"], ["UAE","AE","ARE"],
+    ["QAT","QA"], ["SAU","SA"], ["BAH","BH","BHR"], ["SAF","ZA","ZAF"],
+    ["CHA","CN","CHN"], ["JAP","JP","JPN"], ["SIN","SG","SGP"],
+    ["SPA","ES","ESP"], ["SWI","CH","CHE"], ["SWE","SE"], ["DEN","DK","DNK"],
+    ["TUR","TR"], ["OMN","OM"], ["NZ","NZL"]
+  ];
+  const countryIndex = new Map(countryGroups.flatMap(g => g.map(code => [code,g])));
+  const canonicalCountry = value => {
+    const code = clean(value)?.toUpperCase();
+    return code ? countryIndex.get(code)?.[0] || code : null;
+  };
+  const countryVariants = value => {
+    const code = canonicalCountry(value);
+    return countryIndex.get(code) || [code];
+  };
+  const stripPedigreeCountry = value => clean(value)?.replace(/\s+\([A-Z]{2,3}\)$/i, "").trim() || null;
+  const boolOrNull = value => {
+    const v = clean(value)?.toLowerCase();
+    return ["true","yes","y","1"].includes(v) ? true : ["false","no","n","0"].includes(v) ? false : null;
+  };
+  const surfaceName = value => {
+    const v = clean(value);
+    return v ? ({ T:"Turf", A:"All Weather", D:"Dirt" }[v.toUpperCase()] || v) : null;
+  };
+  // Keep the Australian numeric going grade in larry; use the comparable
+  // textual family for the shared frontend going filter.
+  const goingName = value => {
+    const v = clean(value);
+    if (!v) return null;
+    const m = v.match(/^(firm|good|soft|heavy)\s*\d+$/i);
+    return m ? m[1][0].toUpperCase() + m[1].slice(1).toLowerCase() : v;
+  };
   const extras = ["Horse_OffHcapMark", "Horse_Prizemoney", "Horse_PrizemoneyUSD",
     "Horse_Silks", "Horse_Comment", "Horse_StewardsComment", "Horse_GearWorn",
     "Horse_GearChange", "Horse_Blinkers", "Horse_HorseBodyWeight",
     "Race_RaceTime", "Race_StartTime", "Race_ScheduledTime", "Race_Distance", "Race_Prizemoney", "Race_PrizeMoney", "Horse_FoalingCountry",
-    "Horse_FinishTime", "Race_RaceTimeLocal", "Race_LocalRaceTime", "RunnerID", "MeetingID", "RaceID", "HorseID", "race_key", "horse_key",
+    "Horse_FinishTime", "Race_OfficialTime", "Race_RaceStartTime", "Race_RaceStartTimeUTC",
+    "Race_RaceTimeLocal", "Race_LocalRaceTime", "Race_Surface", "Race_GoingName", "Race_GoingAbbrev",
+    "Horse_DamSire", "Horse_BeatenMargin", "Horse_HandicapWeight", "Horse_WeightAdjustment",
+    "Race_RacePrizemoney", "Race_RacePrizemoneyUSD", "Horse_PriceSP", "Horse_ToteFinal",
+    "Meeting_CountryAbbrev", "Horse_SireFoalingCountry", "Horse_DamFoalingCountry",
+    "Race_RaceGroup", "Race_RaceGroupLocal", "Race_JumpsRace",
+    "RunnerID", "MeetingID", "RaceID", "HorseID", "race_key", "horse_key",
     "meeting_key", "source_file"];
   const schemaCache = new Map();
   const schemaPending = new Map();
@@ -19439,10 +19520,10 @@ async function arionSiteCheck(req, res, report) {
   const asLocalTime = (v, day) => {
     const s = clean(v);
     if (!s || !day) return null;
-    const m = s.match(/^(?:(\d{4}-\d{2}-\d{2})[T ])?(\d{1,2}):(\d{2})(?::(\d{2}))?$/);
+    const m = s.match(/^(?:(\d{4}-\d{2}-\d{2})[T ])?(\d{1,2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?$/i);
     if (!m || +m[2] > 23 || +m[3] > 59 || +(m[4] || 0) > 59) return null;
     const date = m[1] ? dateOnly(m[1]) : day;
-    return date ? date + " " + m[2].padStart(2, "0") + ":" + m[3] + ":" + (m[4] || "00") : null;
+    return date ? date + "T" + m[2].padStart(2, "0") + ":" + m[3] + ":" + (m[4] || "00") : null;
   };
   const identifier = v => {
     const s = clean(v);
@@ -19454,15 +19535,50 @@ async function arionSiteCheck(req, res, report) {
     const out = Object.fromEntries([...new Set([...schema.targetFields, ...Object.keys(aliases),
       "ownerLatest", "jockeyLatest", "silkCode", "officialRating", "performanceRating",
       "preRaceAdjustedRating", "timefigure", "prizeMoneyWon", "prizeFund",
-      "racingPostOR", "racingPostSpeedFig", "racingPostRPR"])].map(k => [k, null]));
+      "racingPostOR", "racingPostSpeedFig", "racingPostRPR", "racingPostRaceID",
+      "racingPostRaceTrack", "racingPostRaceTime", "daysOff", "timeformOR",
+      "distance", "distanceCumulative", "Win", "sourceSystem", "normalizedOwnerName"])].map(k => [k, null]));
     for (const [key, column] of Object.entries(schema.mapping)) {
       if (!column) continue;
       const val = row[column];
       out[key] = numeric.has(key) ? numberOrNull(val) : clean(val);
     }
-    out.meetingDate = dateOnly(out.meetingDate);
-    out.foalingDate = dateOnly(out.foalingDate);
-    out.scheduledTimeOfRaceLocal = asLocalTime(out.scheduledTimeOfRaceLocal, out.meetingDate);
+    const meetingDay = dateOnly(out.meetingDate);
+    out.meetingDate = meetingDay ? meetingDay + " 00:00:00" : null;
+    const foalDay = dateOnly(out.foalingDate);
+    // Calendar date itself is preserved, with midnight in the
+    // warehouse ISO style used for Timeform foalingDate. No offset conversion.
+    out.foalingDate = foalDay ? foalDay + "T00:00:00Z" : null;
+    out.scheduledTimeOfRaceLocal = asLocalTime(out.scheduledTimeOfRaceLocal, meetingDay);
+    out.countryCode = canonicalCountry(out.countryCode);
+    out.raceCountry = out.countryCode;
+    for (const k of ["horseCountry", "horseCountryCode", "sireCountry", "damCountry"]) out[k] = canonicalCountry(out[k]);
+    for (const k of ["sireName", "damName", "damsireName"]) out[k] = stripPedigreeCountry(out[k]);
+    out.raceSurfaceName = surfaceName(out.raceSurfaceName);
+    out.going = goingName(out.going);
+    const jumps = boolOrNull(out.larryJumpsRace);
+    if (!out.raceType && jumps === false && ["TB","THOROUGHBRED"].includes(clean(out.breed)?.toUpperCase())) out.raceType = "Flat";
+    if (!out.raceType && jumps === true) out.raceType = "Jump"; // no unsupported Hurdle/Chase inference
+    if (out.distanceMetres > 0) out.distance = String(Math.round(out.distanceMetres / 201.168 * 100) / 100);
+    else out.distanceMetres = null;
+    if (out.numberOfRunners !== null && out.numberOfRunners <= 0) out.numberOfRunners = null;
+    const officialTime = numberOrNull(out.finishingTime);
+    out.finishingTime = officialTime !== null && officialTime > 0 ? clean(out.finishingTime) : null;
+    if (out.horseFinishingTime !== null && out.horseFinishingTime <= 0) out.horseFinishingTime = null;
+    const sp = numberOrNull(out.ispDecimal);
+    out.ispDecimal = sp !== null && sp >= 1 ? clean(out.ispDecimal) : null;
+    out.ispFavText = clean(out.ispFavText)?.toLowerCase() || null;
+    if (out.toteFinalPrice !== null && out.toteFinalPrice < 1) out.toteFinalPrice = null;
+    if (out.larryOfficialRating !== null && out.larryOfficialRating <= 0) out.larryOfficialRating = null;
+    if (out.larryHandicapWeightKg !== null && out.larryHandicapWeightKg <= 0) out.larryHandicapWeightKg = null;
+    out.deadHeat = boolOrNull(out.deadHeat);
+    out.disqualified = boolOrNull(out.disqualified);
+    // Prize money and handicap weight use dedicated source fields: do not
+    // imply a GBP conversion or equate a handicap assignment to carried kg.
+    // Source comments/silks are stored separately from user-entered notes/images.
+    out.sourceSystem = "LARRY";
+    out.sourceHorseId = clean(row.HorseID);
+    out.sourceRaceId = clean(row.RaceID);
     out.horseCode = identifier(row.HorseID);
     out.raceId = identifier(row.RaceID);
     if (Object.hasOwn(out, "raceCode")) out.raceCode = out.raceId;
@@ -19470,8 +19586,19 @@ async function arionSiteCheck(req, res, report) {
       const s = out.horseGender.toLowerCase();
       out.horseGender = ({ colt:"c", filly:"f", mare:"m", gelding:"g", horse:"h", rig:"r", stallion:"h" })[s] || s;
     }
-    const nr = clean(out.nonRunner)?.toLowerCase();
-    out.nonRunner = ["true", "yes", "y", "1"].includes(nr) ? true : ["false", "no", "n", "0"].includes(nr) ? false : null;
+    const nr = boolOrNull(out.nonRunner);
+    const finished = Number.isInteger(out.positionOfficial) && out.positionOfficial > 0;
+    if (!finished) out.positionOfficial = null;
+    out.nonRunner = nr === null ? (feed === "results" && finished ? 0 : null) : Number(nr);
+    // The sample's runner margin is cumulative for beaten horses, whereas a
+    // winner's margin is the winning margin. Never invent incremental margins.
+    if (feed === "results" && finished && out.nonRunner !== 1) {
+      out.Win = out.disqualified === true ? null : Number(out.positionOfficial === 1);
+      if (out.disqualified !== true) {
+        if (out.positionOfficial === 1) out.distanceCumulative = "0";
+        else if (out.larryBeatenMargin !== null && out.larryBeatenMargin >= 0) out.distanceCumulative = String(out.larryBeatenMargin);
+      }
+    }
     // Race-day names aren't "latest" across the horse's career.
     out.source = "LARRY";
     out.dataSource = "LARRY";
@@ -19497,7 +19624,19 @@ async function arionSiteCheck(req, res, report) {
     for (const [key, target] of Object.entries(filterFields)) {
       const value = scalar(q[key], key);
       if (!value) continue;
-      add(col(target) + " = ?", ["horseCode", "raceId"].includes(key) ? value.replace(/^larry:/i, "") : value);
+      if (["countryCode", "horseCountry"].includes(target)) {
+        const codes = countryVariants(value);
+        add(col(target) + " IN (" + codes.map(() => "?").join(", ") + ")", ...codes);
+      } else if (["sireName","damName","damsireName"].includes(target)) {
+        // Match plain names or exactly a 2/3-character parenthetical country
+        // suffix without wrapping the indexed field in a SQL function.
+        const name = stripPedigreeCountry(value);
+        const escaped = name.replace(/[=%_]/g, m => "=" + m);
+        const c = col(target);
+        add("(" + c + " = ? OR " + c + " LIKE ? ESCAPE '=' OR " + c + " LIKE ? ESCAPE '=')", name, escaped + " (__)", escaped + " (___)");
+      } else {
+        add(col(target) + " = ?", ["horseCode", "raceId", "sourceHorseId", "sourceRaceId"].includes(key) ? value.replace(/^larry:/i, "") : value);
+      }
     }
     if (q.horseNames != null) {
       const names = [...new Set((scalar(q.horseNames, "horseNames") || "").split(",").map(s => s.trim()).filter(Boolean))];
@@ -19575,7 +19714,11 @@ async function arionSiteCheck(req, res, report) {
         const s = await discover(feed);
         return [feed, { available: true, indexes: indexStates[feed],
           table: s.rawTable, canonicalView: feeds[feed].base, targetTable: feeds[feed].target,
-          mapping: s.mapping, unmappedTimeformFields: s.targetFields.filter(k => !s.mapping[k] && !["raceCode", "source", "dataSource", "feedType", "larry"].includes(k)),
+          mapping: s.mapping,
+          derivedFields: { distance: "Race_Distance metres / 201.168", raceType: "Race_JumpsRace and breed when no direct value",
+            Win: "positive finishing position, results only", distanceCumulative: "Horse_BeatenMargin (winner zero, results only)",
+            sourceSystem: "LARRY", raceCountry: "normalized countryCode", nonRunner: "explicit flag or positive results position" },
+          unmappedTimeformFields: s.targetFields.filter(k => !s.mapping[k] && !["distance","Win","distanceCumulative","raceCode","raceCountry","sourceSystem","source","dataSource","feedType","larry"].includes(k)),
           sourceColumns: s.raw.map(c => ({ name: c.Field, type: c.Type })) }];
       } catch (err) {
         return [feed, { available: false, indexes: indexStates[feed], error: "Larry or Timeform schema unavailable." }];
@@ -19583,8 +19726,11 @@ async function arionSiteCheck(req, res, report) {
     }));
     res.json({ source: "LARRY", feeds: Object.fromEntries(entries),
       notes: ["Owner/jockey filters match race-day names, not current/latest connections.",
-        "Only ISO meeting dates and unambiguous local clock values are normalized.",
-        "Unmapped fields are null; IDs are namespaced; raw handicap/prize/silks fields are in larry.",
+        "Race start local wall-clock values are retained without applying the feed-wide offset; original local/UTC timestamp strings remain in larry.",
+        "FinishingTime uses Race_OfficialTime; horseFinishingTime uses Horse_FinishTime.",
+        "Prize amounts are exposed separately as reported and USD values; prizeFund/prizeMoneyWon and weightKg remain null until currency/carried-weight semantics are verified.",
+        "Handicap ratings, assigned weight and source comments/silks remain distinct from Timeform ratings, actual carried weight and user notes.",
+        "Unmapped fields are null; IDs are namespaced in horseCode/raceId and raw in sourceHorseId/sourceRaceId.",
         "Index readiness is independent of read availability."] });
   });
   for (const feed of Object.keys(feeds)) {
