@@ -19239,6 +19239,374 @@ async function arionSiteCheck(req, res, report) {
   }
 }
 
+// =======================================================
+// Larry SRD v3 — read-only Timeform-shaped results/declarations.
+// The ingestion notebook creates canonical VIEWS and physical *_src_* tables.
+// Index the physical tables, and use the equivalent latest-snapshot predicate
+// below to avoid materializing the entire window-ranked view on every lookup.
+// No changes to existing Timeform routes, ingestion tables or existing rows.
+// =======================================================
+{
+  const feeds = {
+    results: { base: "larry_results_v3", target: "APIData_Table2" },
+    declarations: { base: "larry_declarations_v3", target: "Entries_Timeform" },
+  };
+  const qi = (v) => "`" + String(v).replace(/\x60/g, "``") + "`";
+  const query = (sql, params = []) => new Promise((resolve, reject) =>
+    db.query(sql, params, (err, rows) => err ? reject(err) : resolve(rows)));
+  const httpError = (status, message) => Object.assign(new Error(message), { status });
+  // XML fields are added dynamically by the notebook. Prefer the first existing
+  // column; /api/larry/status exposes the actual resolution and unmapped fields.
+  // Candidate names not visible in the notebook preview require live validation.
+  const aliases = {
+    horseName: ["Horse_HorseName"],
+    sireName: ["Horse_SireName", "Horse_Sire"],
+    damName: ["Horse_DamName", "Horse_Dam"],
+    damsireName: ["Horse_DamSireName", "Horse_DamsireName", "Horse_DamSire", "Horse_Damsire", "Horse_BroodmareSireName"],
+    ownerFullName: ["Horse_Owners", "Horse_OwnerName", "Horse_Owner"],
+    jockeyFullName: ["Horse_JockeyName", "Horse_Jockey", "Horse_RiderName"],
+    trainerFullName: ["Horse_TrainerName", "Horse_Trainer"],
+    horseAge: ["Horse_HorseAge", "Horse_Age"],
+    horseGender: ["Horse_HorseSex", "Horse_Sex", "Horse_Gender"],
+    horseColour: ["Horse_HorseColour", "Horse_Colour", "Horse_Color"],
+    horseCode: ["HorseID"],
+    raceId: ["RaceID"],
+    meetingDate: ["Meeting_MeetingDate"],
+    countryCode: ["Meeting_CountryAbbrev"],
+    courseName: ["Meeting_TrackName"],
+    horseCountryCode: ["Horse_FoalingCountry"],
+    foalingDate: ["Horse_FoalingDate", "Horse_DateOfBirth", "Horse_DOB"],
+    raceNumber: ["Race_RaceNo"],
+    raceTitle: ["Race_RaceName", "Race_RaceTitle", "Race_Title"],
+    scheduledTimeOfRaceLocal: ["Race_RaceTimeLocal", "Race_LocalRaceTime", "Race_ScheduledTimeLocal", "Race_LocalStartTime"],
+    raceType: ["Race_RaceType"],
+    raceClass: ["Race_RaceClass", "Race_Class"],
+    going: ["Race_Going", "Race_TrackCondition", "Race_TrackRating"],
+    distanceMetres: ["Race_DistanceMetres", "Race_DistanceMeters", "Race_DistanceInMetres"],
+    numberOfRunners: ["Race_NumberOfRunners", "Race_NoOfRunners", "Race_Runners", "Race_FieldSize"],
+    positionOfficial: ["Horse_FinishPosition", "Horse_FinishingPosition", "Horse_Position", "Horse_Place", "Horse_FinishPos"],
+    draw: ["Horse_Barrier", "Horse_Draw", "Horse_BarrierNo"],
+    nonRunner: ["Horse_NonRunner", "Horse_IsNonRunner", "Horse_Scratched", "Horse_IsScratched"],
+    finishingTime: ["Horse_FinishTime"],
+    // No Timeform performance/timefigure, odds conversion, handicapping-unit,
+    // prize currency, or silk-image approximations. Return null instead.
+  };
+  const filterFields = {
+    horseName: "horseName", horseCode: "horseCode", sireName: "sireName",
+    damName: "damName", damsireName: "damsireName", courseName: "courseName",
+    countryCode: "countryCode", ownerFullName: "ownerFullName",
+    ownerLatest: "ownerFullName", jockeyFullName: "jockeyFullName",
+    jockeyLatest: "jockeyFullName", trainerFullName: "trainerFullName",
+    raceId: "raceId", raceNumber: "raceNumber",
+  };
+  const numeric = new Set(["horseAge", "raceNumber", "distanceMetres", "numberOfRunners", "positionOfficial", "draw", "finishingTime"]);
+  const extras = ["Horse_OffHcapMark", "Horse_Prizemoney", "Horse_PrizemoneyUSD",
+    "Horse_Silks", "Horse_Comment", "Horse_StewardsComment", "Horse_GearWorn",
+    "Horse_GearChange", "Horse_Blinkers", "Horse_HorseBodyWeight",
+    "Race_RaceTime", "Race_StartTime", "Race_ScheduledTime", "Race_Distance", "Race_Prizemoney", "Race_PrizeMoney", "Horse_FoalingCountry",
+    "Horse_FinishTime", "Race_RaceTimeLocal", "Race_LocalRaceTime", "RunnerID", "MeetingID", "RaceID", "HorseID", "race_key", "horse_key",
+    "meeting_key", "source_file"];
+  const schemaCache = new Map();
+  const schemaPending = new Map();
+  const indexStates = Object.fromEntries(Object.keys(feeds).map(k => [k, { state: "pending", indexes: [], error: null }]));
+  const schemaTtl = 60 * 1000;
+
+  async function discover(feed, refresh = false) {
+    const cfg = feeds[feed];
+    const cached = schemaCache.get(feed);
+    if (!refresh && cached && Date.now() - cached.at < schemaTtl) return cached;
+    if (schemaPending.has(feed)) return schemaPending.get(feed);
+    const task = (async () => {
+      const rawTable = cfg.base + "_src_main";
+      const racesTable = cfg.base + "_src_races";
+      const [raw, races, target] = await Promise.all([
+        query("SHOW COLUMNS FROM " + qi(rawTable)),
+        query("SHOW COLUMNS FROM " + qi(racesTable)),
+        query("SHOW COLUMNS FROM " + qi(cfg.target)),
+      ]);
+      const byName = new Map(raw.map(c => [c.Field.toLowerCase(), c]));
+      const pick = (options) => options.map(s => byName.get(s.toLowerCase())).find(Boolean)?.Field || null;
+      const mapping = Object.fromEntries(Object.entries(aliases).map(([k, options]) => [k, pick(options)]));
+      const missing = ["horseName", "meetingDate"].filter(k => !mapping[k]);
+      if (missing.length) throw httpError(503, "Larry schema is missing required fields: " + missing.join(", "));
+      const identity = ["source_key", "meeting_index", "race_index", "race_key", "horse_key", "horse_index"];
+      if (identity.some(k => !byName.has(k)) || ["source_key", "meeting_index", "race_index", "race_key", "source_last_modified"].some(k => !races.some(c => c.Field === k))) {
+        throw httpError(503, "Larry v3 ingestion schema is incomplete.");
+      }
+      const out = { at: Date.now(), rawTable, racesTable, raw, races, mapping,
+        targetFields: target.map(c => c.Field), rawExtras: extras.map(k => pick([k])).filter(Boolean) };
+      schemaCache.set(feed, out);
+      return out;
+    })();
+    schemaPending.set(feed, task);
+    try { return await task; } finally { schemaPending.delete(feed); }
+  }
+
+  // Longtext fields from notebook need prefix indexes. Keep both the name and
+  // ISO date prefix in the same index so common horse/date lookups can use it.
+  function indexPart(columns, field, length) {
+    const col = columns.find(c => c.Field === field);
+    if (!col) throw new Error("Missing index column " + field);
+    return { field, prefix: /text|blob/i.test(col.Type) ? length : null };
+  }
+  async function ensureLarryIndexes(feed) {
+    const state = indexStates[feed];
+    if (!/^(1|true|on)$/i.test(process.env.LARRY_AUTO_INDEX ?? "true")) {
+      state.state = "disabled"; return;
+    }
+    state.state = "checking"; state.error = null;
+    try {
+      const schema = await discover(feed, true);
+      const { rawTable, racesTable, mapping, raw, races } = schema;
+      const date = indexPart(raw, mapping.meetingDate, 10);
+      const wanted = [{ table: rawTable, name: "idx_larry_date", parts: [date] }];
+      for (const k of ["horseName", "sireName", "damName", "damsireName", "ownerFullName",
+        "jockeyFullName", "trainerFullName", "courseName", "countryCode", "horseCode", "raceId"]) {
+        if (mapping[k]) wanted.push({ table: rawTable, name: "idx_larry_" + k.toLowerCase() + "_date",
+          parts: [indexPart(raw, mapping[k], 128), date] });
+      }
+      wanted.push({
+        table: rawTable, name: "idx_larry_runner_snapshot",
+        parts: ["race_key", "horse_key", "source_key", "meeting_index", "race_index", "horse_index"]
+          .map(k => indexPart(raw, k, 64))
+      }, {
+        table: racesTable, name: "idx_larry_race_snapshot",
+        parts: ["race_key", "source_last_modified", "source_key", "meeting_index", "race_index"]
+          .map(k => indexPart(races, k, 64))
+      });
+      await withOwnConnection(async (q) => {
+        // Match the notebook lock; never compete with its normal correction runs.
+        const lock = "horseprofileshub:" + feeds[feed].base + ":v3";
+        const got = await q("SELECT GET_LOCK(?, 0) AS acquired", [lock]);
+        if (Number(got[0]?.acquired) !== 1) throw new Error("Ingestion/index lock is busy; will retry.");
+        try {
+          await q("SET SESSION lock_wait_timeout = 5");
+          state.state = "building"; state.indexes = [];
+          for (const w of wanted) {
+            const rows = await q("SHOW INDEX FROM " + qi(w.table));
+            const groups = new Map();
+            for (const row of rows) {
+              const list = groups.get(row.Key_name) || [];
+              list.push(row); groups.set(row.Key_name, list);
+            }
+            const match = [...groups.entries()].find(([, list]) => {
+              list.sort((a,b) => a.Seq_in_index - b.Seq_in_index);
+              return w.parts.every((p,i) => {
+                const existing = list[i];
+                return existing && existing.Column_name === p.field &&
+                  (existing.Sub_part == null || (p.prefix != null && Number(existing.Sub_part) >= p.prefix)) &&
+                  String(existing.Visible || "YES").toUpperCase() !== "NO";
+              });
+            });
+            if (match) { state.indexes.push({ table: w.table, name: match[0], state: "ready" }); continue; }
+            if (groups.has(w.name)) throw new Error("Existing index " + w.name + " has an incompatible definition; review it manually.");
+            const parts = w.parts.map(p => qi(p.field) + (p.prefix ? "(" + p.prefix + ")" : "")).join(", ");
+            await q("ALTER TABLE " + qi(w.table) + " ADD INDEX " + qi(w.name) + " (" + parts + "), ALGORITHM=INPLACE, LOCK=NONE");
+            state.indexes.push({ table: w.table, name: w.name, state: "created" });
+          }
+        } finally { await q("SELECT RELEASE_LOCK(?)", [lock]).catch(() => {}); }
+      });
+      state.state = "ready";
+    } catch (err) {
+      state.state = "retrying"; state.error = err.message;
+      console.warn("[Larry indexes]", feed, err.message);
+    } finally { state.checkedAt = new Date().toISOString(); }
+  }
+  // Delayed, serial, non-blocking maintenance; no privileged HTTP write route.
+  async function larryIndexCycle() {
+    for (const feed of Object.keys(feeds)) await ensureLarryIndexes(feed);
+    setTimeout(larryIndexCycle, 10 * 60 * 1000).unref();
+  }
+  setTimeout(larryIndexCycle, 15000).unref();
+
+  const clean = v => v == null || String(v).trim() === "" ? null : String(v).trim();
+  const numberOrNull = v => {
+    const s = clean(v);
+    return s !== null && /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(s) && Number.isFinite(Number(s)) ? Number(s) : null;
+  };
+  const dateOnly = v => {
+    const s = clean(v);
+    if (!s || !/^\d{4}-\d{2}-\d{2}(?:$|[T ])/.test(s)) return null;
+    const date = s.slice(0, 10);
+    const parsed = new Date(date + "T00:00:00Z");
+    return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === date ? date : null;
+  };
+  const dayAfter = d => {
+    const t = new Date(d + "T00:00:00Z");
+    t.setUTCDate(t.getUTCDate() + 1);
+    return t.toISOString().slice(0, 10);
+  };
+  const asLocalTime = (v, day) => {
+    const s = clean(v);
+    if (!s || !day) return null;
+    const m = s.match(/^(?:(\d{4}-\d{2}-\d{2})[T ])?(\d{1,2}):(\d{2})(?::(\d{2}))?$/);
+    if (!m || +m[2] > 23 || +m[3] > 59 || +(m[4] || 0) > 59) return null;
+    const date = m[1] ? dateOnly(m[1]) : day;
+    return date ? date + " " + m[2].padStart(2, "0") + ":" + m[3] + ":" + (m[4] || "00") : null;
+  };
+  const identifier = v => {
+    const s = clean(v);
+    return s && !["0", "-1"].includes(s) ? "larry:" + s : null;
+  };
+  function normalizeRow(row, schema, feed) {
+    // Runtime target schema gives every Timeform column, even if there is
+    // no Larry equivalent. Extra canonical keys are shared across both feeds.
+    const out = Object.fromEntries([...new Set([...schema.targetFields, ...Object.keys(aliases),
+      "ownerLatest", "jockeyLatest", "silkCode", "officialRating", "performanceRating",
+      "preRaceAdjustedRating", "timefigure", "prizeMoneyWon", "prizeFund",
+      "racingPostOR", "racingPostSpeedFig", "racingPostRPR"])].map(k => [k, null]));
+    for (const [key, column] of Object.entries(schema.mapping)) {
+      if (!column) continue;
+      const val = row[column];
+      out[key] = numeric.has(key) ? numberOrNull(val) : clean(val);
+    }
+    out.meetingDate = dateOnly(out.meetingDate);
+    out.foalingDate = dateOnly(out.foalingDate);
+    out.scheduledTimeOfRaceLocal = asLocalTime(out.scheduledTimeOfRaceLocal, out.meetingDate);
+    out.horseCode = identifier(row.HorseID);
+    out.raceId = identifier(row.RaceID);
+    if (Object.hasOwn(out, "raceCode")) out.raceCode = out.raceId;
+    if (out.horseGender) {
+      const s = out.horseGender.toLowerCase();
+      out.horseGender = ({ colt:"c", filly:"f", mare:"m", gelding:"g", horse:"h", rig:"r", stallion:"h" })[s] || s;
+    }
+    const nr = clean(out.nonRunner)?.toLowerCase();
+    out.nonRunner = ["true", "yes", "y", "1"].includes(nr) ? true : ["false", "no", "n", "0"].includes(nr) ? false : null;
+    // Race-day names aren't "latest" across the horse's career.
+    out.source = "LARRY";
+    out.dataSource = "LARRY";
+    out.feedType = feed;
+    out.larry = Object.fromEntries(schema.rawExtras.map(k => [k, row[k] ?? null]));
+    return out;
+  }
+
+  function scalar(v, key) {
+    if (v == null) return null;
+    if (typeof v !== "string" || v.length > (key === "horseNames" ? 24000 : 2000)) throw httpError(400, "Invalid " + key);
+    return clean(v);
+  }
+  function buildFilters(schema, q, required) {
+    const { mapping } = schema;
+    const parts = [], params = [];
+    const add = (sql, ...v) => { parts.push(sql); params.push(...v); };
+    const col = key => {
+      if (!mapping[key]) throw httpError(503, "Larry has no mapped field for " + key + "; check /api/larry/status.");
+      return "a." + qi(mapping[key]);
+    };
+    if (required && !scalar(q[required], required)) throw httpError(400, "Missing required query parameter: " + required);
+    for (const [key, target] of Object.entries(filterFields)) {
+      const value = scalar(q[key], key);
+      if (!value) continue;
+      add(col(target) + " = ?", ["horseCode", "raceId"].includes(key) ? value.replace(/^larry:/i, "") : value);
+    }
+    if (q.horseNames != null) {
+      const names = [...new Set((scalar(q.horseNames, "horseNames") || "").split(",").map(s => s.trim()).filter(Boolean))];
+      if (!names.length || names.length > 300) throw httpError(400, "horseNames must contain 1–300 names.");
+      add(col("horseName") + " IN (" + names.map(() => "?").join(", ") + ")", ...names);
+    }
+    const readDate = k => {
+      const v = scalar(q[k], k);
+      if (!v) return null;
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(v) || !dateOnly(v) || v === "9999-12-31") throw httpError(400, k + " must be YYYY-MM-DD.");
+      return v;
+    };
+    const meetingDate = readDate("meetingDate");
+    const startDate = readDate("startDate");
+    const endDate = readDate("endDate");
+    if (startDate && endDate && startDate > endDate) throw httpError(400, "startDate must not exceed endDate.");
+    // Notebook identity assumes ISO dates; compare raw strings without applying
+    // DATE() so MySQL can use the text prefix indexes. End dates are inclusive.
+    if (meetingDate) add(col("meetingDate") + " >= ? AND " + col("meetingDate") + " < ?", meetingDate, dayAfter(meetingDate));
+    if (startDate) add(col("meetingDate") + " >= ?", startDate);
+    if (endDate) add(col("meetingDate") + " < ?", dayAfter(endDate));
+    if (!parts.length) throw httpError(400, "Provide at least one date, horse, pedigree, course, country, owner, jockey, trainer or race filter.");
+    const integer = (k, fallback, min, max) => {
+      const value = scalar(q[k], k);
+      if (value === null) return fallback;
+      if (!/^\d+$/.test(value) || !Number.isSafeInteger(Number(value)) || Number(value) < min || Number(value) > max) {
+        throw httpError(400, k + " must be an integer between " + min + " and " + max + ".");
+      }
+      return Number(value);
+    };
+    return { parts, params, meetingDate, startDate, endDate,
+      limit: integer("limit", 5000, 1, 5000), offset: integer("offset", 0, 0, 1000000),
+      order: scalar(q.order, "order")?.toLowerCase() === "asc" ? "ASC" : "DESC" };
+  }
+  function runnerSql(schema, f) {
+    const raw = qi(schema.rawTable), races = qi(schema.racesTable);
+    const a = k => "a." + qi(k);
+    const sameSnapshot = (l, r) => ["source_key", "meeting_index", "race_index"].map(k => l + "." + qi(k) + "=" + r + "." + qi(k)).join(" AND ");
+    // Mirror the notebook's ROW_NUMBER ranking before filtering a runner:
+    // latest race snapshot wins, then largest horse_index per race/horse.
+    // Crucially, a matching runner in a superseded file is NOT returned.
+    const raceRank = p => "(COALESCE(" + p + ".source_last_modified,'1000-01-01')," + p + ".source_key," + p + ".meeting_index," + p + ".race_index)";
+    const fields = [...new Set([...Object.values(schema.mapping).filter(Boolean), ...schema.rawExtras])];
+    const order = [a(schema.mapping.meetingDate) + " " + f.order];
+    if (schema.mapping.scheduledTimeOfRaceLocal) order.push(a(schema.mapping.scheduledTimeOfRaceLocal) + " " + f.order);
+    if (schema.mapping.raceNumber) order.push("CAST(" + a(schema.mapping.raceNumber) + " AS UNSIGNED) " + f.order);
+    order.push("a.race_key ASC", "a.horse_key ASC", "a.source_key ASC", "a.meeting_index ASC", "a.race_index ASC", "a.horse_index ASC");
+    return "SELECT /*+ MAX_EXECUTION_TIME(20000) */ " + fields.map(a).join(", ") + " FROM " + raw + " a WHERE (" +
+      f.parts.join(") AND (") + ") AND EXISTS (SELECT 1 FROM " + races + " r WHERE r.race_key=a.race_key AND " + sameSnapshot("r","a") +
+      " AND NOT EXISTS (SELECT 1 FROM " + races + " n WHERE n.race_key=r.race_key AND " + raceRank("n") + " > " + raceRank("r") + "))" +
+      " AND NOT EXISTS (SELECT 1 FROM " + raw + " h WHERE h.race_key=a.race_key AND h.horse_key=a.horse_key AND " +
+      sameSnapshot("h","a") + " AND h.horse_index>a.horse_index)" +
+      " ORDER BY " + order.join(", ") + " LIMIT ? OFFSET ?";
+  }
+  const handler = (feed, required = null) => async (req, res) => {
+    try {
+      const schema = await discover(feed);
+      const f = buildFilters(schema, req.query, required);
+      const rows = await query(runnerSql(schema, f), [...f.params, f.limit + 1, f.offset]);
+      const hasMore = rows.length > f.limit;
+      const data = rows.slice(0, f.limit).map(r => normalizeRow(r, schema, feed));
+      return res.json({ data, count: data.length,
+        page: { limit: f.limit, offset: f.offset, hasMore, nextOffset: f.offset + data.length },
+        filters: { meetingDate: f.meetingDate, startDate: f.startDate, endDate: f.endDate },
+        source: "LARRY", feedType: feed });
+    } catch (err) {
+      if (!err.status) console.error("[Larry]", feed, err.message);
+      return res.status(err.status || 503).json({ error: err.status ? err.message : "Larry feed temporarily unavailable; check /api/larry/status." });
+    }
+  };
+
+  app.get("/api/larry/status", async (req, res) => {
+    const entries = await Promise.all(Object.keys(feeds).map(async feed => {
+      try {
+        const s = await discover(feed);
+        return [feed, { available: true, indexes: indexStates[feed],
+          table: s.rawTable, canonicalView: feeds[feed].base, targetTable: feeds[feed].target,
+          mapping: s.mapping, unmappedTimeformFields: s.targetFields.filter(k => !s.mapping[k] && !["raceCode", "source", "dataSource", "feedType", "larry"].includes(k)),
+          sourceColumns: s.raw.map(c => ({ name: c.Field, type: c.Type })) }];
+      } catch (err) {
+        return [feed, { available: false, indexes: indexStates[feed], error: "Larry or Timeform schema unavailable." }];
+      }
+    }));
+    res.json({ source: "LARRY", feeds: Object.fromEntries(entries),
+      notes: ["Owner/jockey filters match race-day names, not current/latest connections.",
+        "Only ISO meeting dates and unambiguous local clock values are normalized.",
+        "Unmapped fields are null; IDs are namespaced; raw handicap/prize/silks fields are in larry.",
+        "Index readiness is independent of read availability."] });
+  });
+  for (const feed of Object.keys(feeds)) {
+    const path = "/api/larry/" + feed;
+    app.get(path, handler(feed));
+    for (const [route, required] of Object.entries({
+      horse: "horseName", horses: "horseNames", sire: "sireName", dam: "damName",
+      damsire: "damsireName", owner: "ownerLatest", jockey: "jockeyLatest",
+      trainer: "trainerFullName", race: "raceId"
+    })) {
+      // Accept the Timeform ownerLatest/jockeyLatest parameter AND the more
+      // accurate ownerFullName/jockeyFullName name on the Larry routes.
+      const h = handler(feed, required);
+      app.get(path + "/" + route, (req, res) => {
+        if (route === "owner" && req.query.ownerLatest == null && req.query.ownerFullName != null) return handler(feed, "ownerFullName")(req, res);
+        if (route === "jockey" && req.query.jockeyLatest == null && req.query.jockeyFullName != null) return handler(feed, "jockeyFullName")(req, res);
+        return h(req, res);
+      });
+    }
+  }
+}
+
 // Start the server
 app.listen(port, () => {
   console.log(`Server running on port ${port}`);
