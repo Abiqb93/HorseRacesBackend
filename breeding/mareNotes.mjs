@@ -9,10 +9,11 @@
  * replaces in the history table, so a note written over by mistake can be
  * read back.
  *
- * The matings team share one set of notes (30 November 2026: "we want to share
- * all matings notes between Richard Brown, Katie Richards and Tom Biggs", with
- * Tom Wilson): a note any of them saves is every team member's, and each note
- * carries who saved it last.
+ * The matings team shared one set of notes first (30 November 2026: "we want to
+ * share all matings notes between Richard Brown, Katie Richards and Tom Biggs",
+ * with Tom Wilson); every account shares it now (2 January 2027: "ensure any
+ * notes, descriptions, pictures of mares are shared across all accounts"). A
+ * note anyone saves is everyone's, and each note carries who saved it last.
  */
 import { nameKey } from "../rom/books.mjs";
 
@@ -25,11 +26,15 @@ export const SEASON_MAX = 2100;
 /** Users who share one set of notes, and the owner their notes are held under. */
 export const NOTE_TEAMS = [{ owner: "team:matings", members: ["TomWilson", "richardbrown1", "KatieRichards", "TomBiggs"] }];
 
-/** Whose notes a user reads and writes: their team's, else their own. */
+/**
+ * The one set of notes every account reads and writes (2 January 2027: "ensure any notes, descriptions, pictures of
+ * mares are shared across all accounts"). It is the matings team's set, so the team's notes carry on as they were.
+ */
+export const SHARED_OWNER = NOTE_TEAMS[0].owner;
+
+/** Whose notes a user reads and writes: everyone's one set. */
 export function notesOwner(userId) {
-  const id = String(userId ?? "").toLowerCase();
-  const team = NOTE_TEAMS.find((t) => t.members.some((m) => m.toLowerCase() === id));
-  return team ? team.owner : String(userId ?? "");
+  return String(userId ?? "").trim() ? SHARED_OWNER : "";
 }
 
 export const CREATE_NOTES = `CREATE TABLE IF NOT EXISTS ${NOTES_TABLE} (
@@ -69,13 +74,10 @@ export async function ensureNotesSchema(run) {
   }
   // notes a team member saved on their own before the team shared them move to the team; a season the team already
   // holds keeps the team's note, and the member's own stays where it is rather than be lost
-  for (const t of NOTE_TEAMS) {
-    const ids = t.members.map((m) => m.toLowerCase());
-    const marks = ids.map(() => "?").join(", ");
-    await run(`UPDATE ${NOTES_TABLE} SET updated_by = COALESCE(updated_by, user_id) WHERE LOWER(user_id) IN (${marks})`, ids);
-    await run(`UPDATE IGNORE ${NOTES_TABLE} SET user_id = ? WHERE LOWER(user_id) IN (${marks})`, [t.owner, ...ids]);
-    await run(`UPDATE ${HISTORY_TABLE} SET replaced_by = COALESCE(replaced_by, user_id), user_id = ? WHERE LOWER(user_id) IN (${marks})`, [t.owner, ...ids]);
-  }
+  // and since 2 January 2027 every account's own notes join the one shared set the same way
+  await run(`UPDATE ${NOTES_TABLE} SET updated_by = COALESCE(updated_by, user_id) WHERE user_id <> ?`, [SHARED_OWNER]);
+  await run(`UPDATE IGNORE ${NOTES_TABLE} SET user_id = ? WHERE user_id <> ?`, [SHARED_OWNER, SHARED_OWNER]);
+  await run(`UPDATE ${HISTORY_TABLE} SET replaced_by = COALESCE(replaced_by, user_id), user_id = ? WHERE user_id <> ?`, [SHARED_OWNER, SHARED_OWNER]);
 }
 
 /** The key a mare's notes are held under: her name without its country, and her foaling year where known. */

@@ -24,9 +24,10 @@ test("a save is refused without a mare, a season, or over the length", () => {
   });
 });
 
-test("the matings team share one owner; anyone else keeps their own", () => {
+test("every account shares the one set of notes, the matings team's", () => {
   for (const u of ["TomWilson", "richardbrown1", "KatieRichards", "TomBiggs", "katierichards"]) assert.equal(notesOwner(u), "team:matings", u);
-  assert.equal(notesOwner("StuartBoman"), "StuartBoman");
+  // every account shares the one set (2 January 2027: "ensure any notes, descriptions, pictures of mares are shared across all accounts")
+  assert.equal(notesOwner("StuartBoman"), "team:matings");
 });
 
 /** A fake database holding the two tables in memory. */
@@ -56,10 +57,11 @@ test("saving keeps the replaced text in the history, and lists newest season fir
   assert.equal(history[0][3], "Try Kind of Blue");
   const list = await listNotes(run, "StuartBoman", "integral|2010");
   assert.deepEqual(list.map((n) => [n.season, n.body]), [[2027, "Booked to Kind of Blue"], [2026, "Went to Vandeek"]]);
-  assert.deepEqual(await listNotes(run, "eleanorniel", "integral|2010"), [], "another user's notes are not shared");
+  // every account reads the one set (2 January 2027: "ensure any notes, descriptions, pictures of mares are shared across all accounts")
+  assert.deepEqual((await listNotes(run, "eleanorniel", "integral|2010")).map((n) => n.season), [2027, 2026]);
 });
 
-test("a note saved by one of the team is read by the others, with who saved it", async () => {
+test("a note saved by one account is read by every other, with who saved it", async () => {
   const { run } = fakeDb();
   const m = { key: "integral|2010", name: "Integral" };
   // Katie, working in Richard's profile, saves a note
@@ -69,7 +71,7 @@ test("a note saved by one of the team is read by the others, with who saved it",
     const list = await listNotes(run, u, "integral|2010");
     assert.deepEqual(list.map((n) => [n.season, n.body, n.updatedBy]), [[2027, "Call Cheveley", "KatieRichards"]], u);
   }
-  assert.deepEqual(await listNotes(run, "StuartBoman", "integral|2010"), []);
+  assert.deepEqual((await listNotes(run, "StuartBoman", "integral|2010")).map((n) => n.updatedBy), ["KatieRichards"]);
 });
 
 test("a note filed under her name alone shows with her year, her own note winning a season", async () => {
