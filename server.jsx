@@ -6819,6 +6819,8 @@ db.query(
 const loadMares = () => import("./breeding/mares.mjs");
 const loadMareNotes = () => import("./breeding/mareNotes.mjs");
 const loadDamTracking = () => import("./breeding/damTracking.mjs");
+// a mare's description and pictures shared by every account that has her (breeding/sharedMares.mjs, 2 January 2027)
+const loadSharedMares = () => import("./breeding/sharedMares.mjs");
 
 // A mare's matings notes, every season's, for one user: ?mare=<name>&year=<foaling year>.
 app.get("/api/mare-notes/:userId", async (req, res) => {
@@ -7068,6 +7070,9 @@ app.get("/api/mares/:userId", async (req, res) => {
       `SELECT * FROM my_mares WHERE ${where.join(" AND ")} ORDER BY horse_name ASC`,
       args,
     );
+    // a description another account wrote for the same mare shows on this account's row too (2 January 2027: "ensure
+    // any notes, descriptions, pictures of mares are shared across all accounts")
+    await (await loadSharedMares()).fillDescriptions(runQuery, mares).catch((e) => console.warn("[my_mares] shared descriptions:", e.message));
     if (!season || !mares.length) {
       return res.json({ count: mares.length, mares: mares.map((m) => ({ ...m, pedigreeFetch: pedigreeFetchStatus(m.id) })) });
     }
@@ -7260,6 +7265,7 @@ app.post("/api/mares", express.json(), async (req, res) => {
       if (year !== null) { sets.push("foaling_year = ?"); args.push(year); }
       if (role) { sets.push("role = ?"); args.push(role); }
       await runQuery(`UPDATE my_mares SET ${sets.join(", ")} WHERE id = ?`, [...args, mine.id]);
+      if (fields.physical) await (await loadSharedMares()).shareDescription(runQuery, mine.id, fields.physical).catch(() => {});
       return res.json({ ok: true, id: mine.id, updated: true, pedigree: await fetchPedigreeFor(mine.id) });
     }
 
@@ -7277,6 +7283,7 @@ app.post("/api/mares", express.json(), async (req, res) => {
       ],
     );
     const id = result?.insertId ?? null;
+    if (id && fields.physical) await (await loadSharedMares()).shareDescription(runQuery, id, fields.physical).catch(() => {});
     // A new mare is tracked as a dam too, so her progeny reach the home page as they run (breeding/damTracking.mjs).
     // A failure here leaves the mare saved and says so in the log; the home lists are rebuilt for the user after.
     const damTracked = await loadDamTracking().then(({ trackMareAsDam }) => trackMareAsDam({ runQuery, userId, horseName })).catch((err) => {
@@ -7341,6 +7348,8 @@ app.patch("/api/mares/:userId/:id", express.json(), async (req, res) => {
       [...args, String(req.params.userId), Number(req.params.id)],
     );
     if (!result?.affectedRows) return res.status(404).json({ error: "no such mare for this user" });
+    // her description is every account's: the same mare on another account's list takes it too
+    if (map.physical !== undefined) await (await loadSharedMares()).shareDescription(runQuery, Number(req.params.id), map.physical).catch((e) => console.warn("[my_mares] share description:", e.message));
     res.json({ ok: true });
   } catch (err) {
     console.error("my_mares patch failed:", err.message);

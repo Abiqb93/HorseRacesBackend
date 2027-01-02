@@ -4,12 +4,36 @@ import assert from "node:assert/strict";
 import { MAX_PHYSICAL, createProfiles, readHeight, readPhoto, readPhysical, stallionIdOk } from "./profiles.mjs";
 
 /** The two tables and the mares, in memory, as the module sees them. */
-function fakeDb({ mares = [{ id: 104, user_id: "richardbrown1" }] } = {}) {
+function fakeDb({ mares = [{ id: 104, user_id: "richardbrown1", name_key: "ALL OF ME", foaling_year: 2014 }] } = {}) {
   const stallions = new Map();
   const photos = new Map();
   const gallery = [];
   let nextId = 1;
+  const inList = (sql, args) => {
+    // the ids of an "IN (?, ?, ...)" clause, after any leading arguments before it
+    const before = (sql.split(" IN (")[0].match(/\?/g) || []).length;
+    const n = (sql.split(" IN (")[1].split(")")[0].match(/\?/g) || []).length;
+    return args.slice(before, before + n);
+  };
   const runQuery = async (sql, args = []) => {
+    // every account's row for one mare (sharedMares.siblingRows)
+    if (/^SELECT id, user_id, name_key, foaling_year FROM my_mares WHERE id = \?/.test(sql)) return mares.filter((m) => m.id === args[0]);
+    if (/^SELECT id, user_id, foaling_year FROM my_mares WHERE name_key = \?/.test(sql)) return mares.filter((m) => m.name_key === args[0]);
+    if (/^SELECT mare_id, updated_at FROM mare_photos WHERE mare_id IN/.test(sql)) { const ids = inList(sql, args); return [...photos.values()].filter((p) => ids.includes(p.mare_id)); }
+    if (/^SELECT id, mare_id, added_at, added_by FROM mare_gallery WHERE mare_id IN/.test(sql)) { const ids = inList(sql, args); return gallery.filter((g) => ids.includes(g.mare_id)); }
+    if (/^SELECT type, content, updated_at FROM mare_photos WHERE mare_id IN/.test(sql)) { const ids = inList(sql, args); return [...photos.values()].filter((p) => ids.includes(p.mare_id)).slice(0, 1); }
+    if (/^SELECT type, content, updated_at FROM mare_photos WHERE mare_id = \? LIMIT 1/.test(sql)) return [...photos.values()].filter((p) => p.mare_id === args[0]);
+    if (/^SELECT type, content, added_at FROM mare_gallery WHERE id = \? AND mare_id IN/.test(sql)) { const ids = inList(sql, args); return gallery.filter((g) => g.id === args[0] && ids.includes(g.mare_id)); }
+    if (/^DELETE FROM mare_gallery WHERE id = \? AND mare_id IN/.test(sql)) {
+      const ids = inList(sql, args);
+      const i = gallery.findIndex((g) => g.id === args[0] && ids.includes(g.mare_id));
+      if (i >= 0) gallery.splice(i, 1);
+      return {};
+    }
+    if (/FROM my_mares m\s+JOIN my_mares s/.test(sql)) {
+      return mares.filter((m) => m.user_id === args[0]).flatMap((m) => mares.filter((s) => s.name_key === m.name_key)
+        .flatMap((s) => [...photos.values()].filter((p) => p.mare_id === s.id).map((p) => ({ mare_id: m.id, my_year: m.foaling_year, their_year: s.foaling_year, owner: s.user_id, updated_at: p.updated_at }))));
+    }
     if (/^SELECT updated_at FROM mare_photos/.test(sql)) return [...photos.values()].filter((p) => p.mare_id === args[0] && p.user_id === args[1]);
     if (/^SELECT id, added_at, added_by FROM mare_gallery/.test(sql)) return gallery.filter((g) => g.mare_id === args[0] && g.user_id === args[1]);
     if (/^SELECT type, content, added_at FROM mare_gallery/.test(sql)) return gallery.filter((g) => g.id === args[0] && g.mare_id === args[1] && g.user_id === args[2]);
@@ -233,4 +257,34 @@ test("her pictures: the first is the main one, more follow, and taking the main 
   await p.deleteGalleryPhoto({ ...u, photoId: "main" });
   assert.deepEqual(await p.gallery(u), []);
   assert.equal((await p.addGalleryPhoto({ userId: "TomWilson", mareId: 104, data: jpeg("x") })).status, 404, "not his mare");
+});
+
+// 2 January 2027: "ensure any notes, descriptions, pictures of mares are shared across all accounts"
+const PNG = `data:image/png;base64,${Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]).toString("base64")}`;
+const TWO = [
+  { id: 104, user_id: "TomBiggs", name_key: "SERONA", foaling_year: 2015 },
+  { id: 205, user_id: "richardbrown1", name_key: "SERONA", foaling_year: 2015 },
+  { id: 306, user_id: "StuartBoman", name_key: "SERONA", foaling_year: 2009 },
+];
+
+test("a picture one account adds shows for every account with the same mare, and not for another mare of the name", async () => {
+  const db = fakeDb({ mares: TWO });
+  const p = createProfiles({ runQuery: db.runQuery });
+  const added = await p.addGalleryPhoto({ userId: "TomBiggs", mareId: 104, data: PNG });
+  assert.equal(added.status, 200);
+  const rb = await p.gallery({ userId: "richardbrown1", mareId: 205 });
+  assert.deepEqual(rb.map((x) => [x.id, x.by, x.shared]), [["main-104", "TomBiggs", true]]);
+  assert.ok(await p.galleryPhoto({ userId: "richardbrown1", mareId: 205, photoId: "main-104" }));
+  assert.ok(await p.marePhoto({ userId: "richardbrown1", mareId: 205 }), "her main picture falls back to the shared one");
+  assert.ok((await p.photoTimes("richardbrown1")).get(205), "the list marks her as pictured");
+  // a mare of the same name foaled in another year is another mare
+  assert.deepEqual(await p.gallery({ userId: "StuartBoman", mareId: 306 }), []);
+  assert.equal(await p.galleryPhoto({ userId: "StuartBoman", mareId: 306, photoId: "main-104" }), null);
+  // a second picture from the other account joins the same gallery, and either account can take a picture off
+  await p.addGalleryPhoto({ userId: "richardbrown1", mareId: 205, data: PNG });
+  assert.equal((await p.gallery({ userId: "TomBiggs", mareId: 104 })).length, 2);
+  await p.deleteGalleryPhoto({ userId: "richardbrown1", mareId: 205, photoId: "main-104" });
+  assert.deepEqual((await p.gallery({ userId: "TomBiggs", mareId: 104 })).map((x) => x.id), ["main-205"]);
+  // a mare not on the asking account's list gives nothing
+  assert.deepEqual(await p.gallery({ userId: "richardbrown1", mareId: 104 }), []);
 });

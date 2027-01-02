@@ -6,12 +6,17 @@
  * all the rest of it of her").
  *
  * A stallion's description is shared: everyone sees the same one, with who
- * wrote it last and when. A mare's picture belongs to the user whose mare she
- * is, as her row does; her description is the row's own `physical` column.
+ * wrote it last and when. A mare's pictures are everyone's too (2 January 2027:
+ * "ensure any notes, descriptions, pictures of mares are shared across all
+ * accounts"): each is kept on the row of the account that added it, and read
+ * off every account's row for the same mare (sharedMares.mjs). Her description
+ * is the row's own `physical` column, written to every such row.
  *
  * Everything that talks to the database is handed in, so this can be tested
  * without it.
  */
+
+import { siblingRows } from "./sharedMares.mjs";
 
 export const STALLION_PROFILES = `CREATE TABLE IF NOT EXISTS stallion_profiles (
   stallion_id VARCHAR(64) NOT NULL PRIMARY KEY,
@@ -240,9 +245,21 @@ export function createProfiles({ runQuery }) {
     return { status: 200, body: { mareId: Number(mareId), type: photo.type, bytes: photo.body.length, photoAt: at.toISOString() } };
   }
 
+  /** Every account's row for this mare, hers first, where the mare is this user's; else none. */
+  const sharedIds = async (userId, mareId) => {
+    if (!(await mareOf(userId, mareId))) return [];
+    return siblingRows(runQuery, mareId);
+  };
+  const holes = (xs) => xs.map(() => "?").join(", ");
+
+  /** Her main picture: this account's, else the newest another account added for the same mare. */
   async function marePhoto({ userId, mareId }) {
     await ensure();
-    const rows = await runQuery("SELECT type, content, updated_at FROM mare_photos WHERE mare_id = ? AND user_id = ? LIMIT 1", [Number(mareId), String(userId)]);
+    const own = await runQuery("SELECT type, content, updated_at FROM mare_photos WHERE mare_id = ? AND user_id = ? LIMIT 1", [Number(mareId), String(userId)]);
+    if (own?.[0]) return { type: own[0].type, body: own[0].content, at: own[0].updated_at };
+    const others = (await sharedIds(userId, mareId)).slice(1).map((r) => r.id);
+    if (!others.length) return null;
+    const rows = await runQuery(`SELECT type, content, updated_at FROM mare_photos WHERE mare_id IN (${holes(others)}) ORDER BY updated_at DESC LIMIT 1`, others);
     const r = rows?.[0];
     return r ? { type: r.type, body: r.content, at: r.updated_at } : null;
   }
@@ -253,35 +270,74 @@ export function createProfiles({ runQuery }) {
     return { status: 200, body: { mareId: Number(mareId), photoAt: null } };
   }
 
-  /** When each of a user's mares last had her picture changed, by mare id: the list marks who has one. */
+  /**
+   * When each of a user's mares last had her picture changed, by mare id: the list marks who has one. A mare with no
+   * picture on this account takes the newest another account added for her.
+   */
   async function photoTimes(userId) {
     await ensure();
-    const rows = await runQuery("SELECT mare_id, updated_at FROM mare_photos WHERE user_id = ?", [String(userId)]);
-    return new Map(rows.map((r) => [Number(r.mare_id), r.updated_at ? new Date(r.updated_at).toISOString() : null]));
+    const rows = await runQuery(
+      `SELECT m.id AS mare_id, m.foaling_year AS my_year, s.foaling_year AS their_year, s.user_id AS owner, p.updated_at
+         FROM my_mares m
+         JOIN my_mares s ON s.name_key = m.name_key
+         JOIN mare_photos p ON p.mare_id = s.id
+        WHERE m.user_id = ?`,
+      [String(userId)],
+    );
+    const out = new Map();
+    const same = (a, b) => !Number(a) || !Number(b) || Number(a) === Number(b);
+    // this account's own first, then the newest shared
+    for (const r of [...rows].sort((a, b) => (a.owner === String(userId) ? -1 : 0) - (b.owner === String(userId) ? -1 : 0) || new Date(b.updated_at) - new Date(a.updated_at))) {
+      if (!same(r.my_year, r.their_year) || out.has(Number(r.mare_id))) continue;
+      out.set(Number(r.mare_id), r.updated_at ? new Date(r.updated_at).toISOString() : null);
+    }
+    return out;
   }
 
   const iso = (d) => (d ? new Date(d).toISOString() : null);
 
-  /** Her pictures: the main one first ("main"), then the rest in the order added. */
+  /**
+   * Her pictures off every account's row for her: this account's main one first ("main"), then every other account's
+   * main one ("main-<row>"), then the rest in the order added. Each says who added it.
+   */
   async function gallery({ userId, mareId }) {
     await ensure();
-    const main = await runQuery("SELECT updated_at FROM mare_photos WHERE mare_id = ? AND user_id = ? LIMIT 1", [Number(mareId), String(userId)]);
-    const rest = await runQuery("SELECT id, added_at, added_by FROM mare_gallery WHERE mare_id = ? AND user_id = ? ORDER BY id", [Number(mareId), String(userId)]);
+    const rows = await sharedIds(userId, mareId);
+    if (!rows.length) return [];
+    const ids = rows.map((r) => r.id);
+    const ownerOf = new Map(rows.map((r) => [r.id, r.user_id]));
+    const mains = await runQuery(`SELECT mare_id, updated_at FROM mare_photos WHERE mare_id IN (${holes(ids)}) ORDER BY updated_at`, ids);
+    const rest = await runQuery(`SELECT id, mare_id, added_at, added_by FROM mare_gallery WHERE mare_id IN (${holes(ids)}) ORDER BY id`, ids);
+    const mine = Number(mareId);
     return [
-      ...(main?.[0] ? [{ id: "main", at: iso(main[0].updated_at), by: null }] : []),
-      ...rest.map((r) => ({ id: String(r.id), at: iso(r.added_at), by: r.added_by ?? null })),
+      ...mains.filter((r) => Number(r.mare_id) === mine).map((r) => ({ id: "main", at: iso(r.updated_at), by: null })),
+      ...mains.filter((r) => Number(r.mare_id) !== mine).map((r) => ({ id: `main-${r.mare_id}`, at: iso(r.updated_at), by: ownerOf.get(Number(r.mare_id)) ?? null, shared: true })),
+      ...rest.map((r) => ({ id: String(r.id), at: iso(r.added_at), by: r.added_by ?? ownerOf.get(Number(r.mare_id)) ?? null, ...(Number(r.mare_id) !== mine ? { shared: true } : {}) })),
     ];
   }
 
   async function galleryPhoto({ userId, mareId, photoId }) {
-    if (String(photoId) === "main") return marePhoto({ userId, mareId });
+    const id = String(photoId);
+    if (id === "main") {
+      await ensure();
+      const own = await runQuery("SELECT type, content, updated_at FROM mare_photos WHERE mare_id = ? AND user_id = ? LIMIT 1", [Number(mareId), String(userId)]);
+      return own?.[0] ? { type: own[0].type, body: own[0].content, at: own[0].updated_at } : null;
+    }
     await ensure();
-    const rows = await runQuery("SELECT type, content, added_at FROM mare_gallery WHERE id = ? AND mare_id = ? AND user_id = ? LIMIT 1", [Number(photoId), Number(mareId), String(userId)]);
+    const ids = (await sharedIds(userId, mareId)).map((r) => r.id);
+    if (!ids.length) return null;
+    const m = id.match(/^main-(\d+)$/);
+    if (m) {
+      if (!ids.includes(Number(m[1]))) return null;
+      const rows = await runQuery("SELECT type, content, updated_at FROM mare_photos WHERE mare_id = ? LIMIT 1", [Number(m[1])]);
+      return rows?.[0] ? { type: rows[0].type, body: rows[0].content, at: rows[0].updated_at } : null;
+    }
+    const rows = await runQuery(`SELECT type, content, added_at FROM mare_gallery WHERE id = ? AND mare_id IN (${holes(ids)}) LIMIT 1`, [Number(id), ...ids]);
     const r = rows?.[0];
     return r ? { type: r.type, body: r.content, at: r.added_at } : null;
   }
 
-  /** Add a picture: the main one where she has none, else one more. */
+  /** Add a picture: the main one where this account has none for her, else one more. */
   async function addGalleryPhoto({ userId, mareId, data = null, bytes = null, by = null }) {
     const have = await gallery({ userId, mareId });
     if (!have.some((p) => p.id === "main")) {
@@ -298,11 +354,23 @@ export function createProfiles({ runQuery }) {
     return { status: 200, body: { photos: await gallery({ userId, mareId }) } };
   }
 
-  /** Take a picture off; taking the main one off makes the next one main. */
+  /**
+   * Take a picture off; taking this account's main one off makes its next one main. A picture another account added
+   * is taken off that account's row, as shared pictures are everyone's.
+   */
   async function deleteGalleryPhoto({ userId, mareId, photoId }) {
     await ensure();
-    if (String(photoId) !== "main") {
-      await runQuery("DELETE FROM mare_gallery WHERE id = ? AND mare_id = ? AND user_id = ?", [Number(photoId), Number(mareId), String(userId)]);
+    const id = String(photoId);
+    const rows = await sharedIds(userId, mareId);
+    const ids = rows.map((r) => r.id);
+    if (!ids.length) return { status: 404, error: "no such mare on your list" };
+    const m = id.match(/^main-(\d+)$/);
+    if (m && ids.includes(Number(m[1]))) {
+      const owner = rows.find((r) => r.id === Number(m[1])).user_id;
+      return deleteGalleryPhoto({ userId: owner, mareId: Number(m[1]), photoId: "main" }).then(async () => ({ status: 200, body: { photos: await gallery({ userId, mareId }) } }));
+    }
+    if (id !== "main") {
+      await runQuery(`DELETE FROM mare_gallery WHERE id = ? AND mare_id IN (${holes(ids)})`, [Number(id), ...ids]);
       return { status: 200, body: { photos: await gallery({ userId, mareId }) } };
     }
     const next = await runQuery("SELECT id, type, bytes, content FROM mare_gallery WHERE mare_id = ? AND user_id = ? ORDER BY id LIMIT 1", [Number(mareId), String(userId)]);
